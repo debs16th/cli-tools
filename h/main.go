@@ -1,0 +1,27 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+func main() {
+	cwdFile := flag.String("cwd-file", "", "Path to file where last directory should be written")
+	flag.Parse()
+
+	// Environment variable fallback
+	if *cwdFile == "" {
+		*cwdFile = os.Getenv("H_CWD_FILE")
+	}
+
+	model := InitialModel(*cwdFile)
+	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
+
+	if _, err := p.Run(); err != nil {
+		fmt.Printf("h 실행 오류: %v\n", err)
+		os.Exit(1)
+	}
+}
