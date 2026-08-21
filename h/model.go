@@ -786,16 +786,24 @@ func (m Model) renderFileList(width int, listHeight int, scrollOffset int) strin
 		rows = append(rows, rowStyled)
 	}
 
-	// Fill remaining blank rows
-	for len(rows) <= listHeight {
+	// Fill remaining blank rows up to exactly listHeight + 1 (equals mainHeight)
+	targetRows := listHeight + 1
+	for len(rows) < targetRows {
 		rows = append(rows, runewidth.FillRight("", width))
+	}
+	if len(rows) > targetRows {
+		rows = rows[:targetRows]
 	}
 
 	return strings.Join(rows, "\n")
 }
 
 func (m Model) renderPreviewPane(width int, height int) string {
-	boxStyle := m.Theme.PreviewBox.Width(width - 2).Height(height - 2)
+	if width < 10 || height < 4 {
+		return ""
+	}
+	innerW := width - 2
+	innerHeight := height - 2
 
 	var title string
 	var sizeBadge string
@@ -809,9 +817,9 @@ func (m Model) renderPreviewPane(width int, height int) string {
 		title = " 미리보기 "
 	}
 
-	availTitleW := width - 4 - runewidth.StringWidth(sizeBadge)
-	if availTitleW < 8 {
-		availTitleW = 8
+	availTitleW := innerW - runewidth.StringWidth(sizeBadge) - 2
+	if availTitleW < 6 {
+		availTitleW = 6
 	}
 	truncatedTitle := runewidth.Truncate(title, availTitleW, "… ")
 
@@ -820,10 +828,17 @@ func (m Model) renderPreviewPane(width int, height int) string {
 
 	headerLine := headerLeft
 	if sizeBadge != "" {
-		padLen := width - 4 - runewidth.StringWidth(truncatedTitle) - runewidth.StringWidth(sizeBadge)
+		padLen := innerW - runewidth.StringWidth(truncatedTitle) - runewidth.StringWidth(sizeBadge)
 		if padLen > 0 {
 			headerLine += strings.Repeat(" ", padLen) + headerRight
 		}
+	}
+	headerLine = runewidth.Truncate(headerLine, innerW, "…")
+	headerLine = runewidth.FillRight(headerLine, innerW)
+
+	maxBodyLines := innerHeight - 1
+	if maxBodyLines < 1 {
+		maxBodyLines = 1
 	}
 
 	body := m.PreviewContent
@@ -831,7 +846,22 @@ func (m Model) renderPreviewPane(width int, height int) string {
 		body = m.Theme.DimText.Render("내용 없음")
 	}
 
-	return boxStyle.Render(headerLine + "\n" + body)
+	bodyLines := strings.Split(body, "\n")
+	var clippedBody []string
+	for i, line := range bodyLines {
+		if i >= maxBodyLines {
+			break
+		}
+		clipped := runewidth.Truncate(line, innerW, "…")
+		clipped = runewidth.FillRight(clipped, innerW)
+		clippedBody = append(clippedBody, clipped)
+	}
+	for len(clippedBody) < maxBodyLines {
+		clippedBody = append(clippedBody, strings.Repeat(" ", innerW))
+	}
+
+	allContent := headerLine + "\n" + strings.Join(clippedBody, "\n")
+	return m.Theme.PreviewBox.Width(innerW).Height(innerHeight).Render(allContent)
 }
 
 func (m Model) renderModal() string {

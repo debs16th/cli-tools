@@ -22,6 +22,20 @@ var BinaryExtensions = map[string]bool{
 	".mp4": true, ".mkv": true, ".mov": true, ".avi": true, ".webm": true,
 }
 
+func isBinaryFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	buf := make([]byte, 512)
+	n, err := f.Read(buf)
+	if err != nil && n == 0 {
+		return false
+	}
+	return bytes.IndexByte(buf[:n], 0) != -1
+}
+
 func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 	if entry == nil {
 		return "선택된 파일이 없습니다."
@@ -70,11 +84,11 @@ func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 	}
 
 	ext := strings.ToLower(entry.Ext)
-	if BinaryExtensions[ext] {
+	if BinaryExtensions[ext] || isBinaryFile(entry.Path) {
 		var lines []string
 		extLabel := strings.ToUpper(strings.TrimPrefix(ext, ".")) + " 미디어 파일"
-		if ext == "" {
-			extLabel = "바이너리 파일"
+		if ext == "" || !BinaryExtensions[ext] {
+			extLabel = "실행형 바이너리 파일"
 		}
 		lines = append(lines, fmt.Sprintf("\x1b[38;2;187;154;247m🏷️  이름 : %s\x1b[0m", entry.Name))
 		lines = append(lines, fmt.Sprintf("\x1b[38;2;125;207;255m📦 형식 : %s\x1b[0m", extLabel))
