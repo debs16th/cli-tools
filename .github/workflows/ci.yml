@@ -1,0 +1,45 @@
+name: CI & Build
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  build:
+    name: Build & Test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        goos: [linux, darwin]
+        goarch: [amd64, arm64]
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.23'
+        cache-dependency-path: h/go.sum
+
+    - name: Verify Python Script (t)
+      run: |
+        python3 -m py_compile t/tmux-session-picker.py
+
+    - name: Build Go binary (h)
+      env:
+        GOOS: ${{ matrix.goos }}
+        GOARCH: ${{ matrix.goarch }}
+        CGO_ENABLED: 0
+      run: |
+        cd h
+        go build -v -o dist/h-${{ matrix.goos }}-${{ matrix.goarch }} .
+
+    - name: Upload Binary Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: h-${{ matrix.goos }}-${{ matrix.goarch }}
+        path: h/dist/h-${{ matrix.goos }}-${{ matrix.goarch }}

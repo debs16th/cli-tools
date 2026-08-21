@@ -59,7 +59,35 @@ def query(command: list[str], formats: list[str]) -> list[list[str]]:
     return parsed
 
 
+def scan_workspaces() -> list[Item]:
+    home = Path.home()
+    roots = [home / "works", home / "workspace", home / "projects", home / "src", home]
+    found: list[Item] = []
+    seen: set[str] = set()
+    for root in roots:
+        if not root.exists() or not root.is_dir():
+            continue
+        try:
+            for entry in os.scandir(root):
+                if entry.is_dir() and not entry.name.startswith("."):
+                    p = Path(entry.path)
+                    p_str = str(p.resolve())
+                    if p_str in seen:
+                        continue
+                    is_project = (p / ".git").exists() or (p / "package.json").exists() or (p / "go.mod").exists() or (p / "Cargo.toml").exists()
+                    if is_project or root != home:
+                        seen.add(p_str)
+                        tag = "🦀 Rust" if (p / "Cargo.toml").exists() else "🐹 Go" if (p / "go.mod").exists() else "📦 Node" if (p / "package.json").exists() else "🐍 Python" if (p / "pyproject.toml").exists() or (p / "requirements.txt").exists() else "📂 Git"
+                        found.append(Item("workspaces", p_str, entry.name, False, (p_str, tag)))
+        except Exception:
+            continue
+    found.sort(key=lambda x: x.name.lower())
+    return found
+
+
 def load_items(view: str, session: str | None, window: str | None) -> list[Item]:
+    if view == "workspaces":
+        return scan_workspaces()
     if view == "sessions":
         values = query(["list-sessions"], ["#{session_name}", "#{session_windows}", "#{session_attached}", "#{session_created}", "#{session_activity}", "#{session_path}"])
         return [Item(view, v[0], v[0], int(v[2]) > 0, tuple(v[1:])) for v in values]
@@ -792,8 +820,33 @@ def draw_hud(win, top: int, left: int, box_w: int, box_h: int, item: Item | None
             session, pane_w, pane_h, created, activity, tty = item.fields
             add_field("💻 CLIENT       ›", f"{item.name} › {session}", colors.warning | curses.A_BOLD)
             add_field("🖥️ TERMINAL     ›", f"{tty} ({pane_w}×{pane_h})", 0)
+        elif item.kind == "workspaces":
+            path, tag = item.fields
+            add_field("📁 PROJECT      ›", item.name, colors.warning | curses.A_BOLD)
+            add_field("🏷️ TECH STACK   ›", tag, colors.active | curses.A_BOLD)
+            add_field("📂 PATH         ›", path, 0)
     else:
         add_field("🎯 TARGET       ›", "선택 항목 없음", colors.warning)
+
+    # Live Terminal Output Monitor
+    avail_monitor_lines = max_row - cur_row - 2
+    if item and avail_monitor_lines >= 3 and item.kind in ("sessions", "windows", "panes"):
+        target_spec = item.name if item.kind == "sessions" else f"{item.key}"
+        put(win, cur_row, left + 2, "╭─ 📺 LIVE MONITOR " + "─" * max(0, box_w - 23) + "╮", colors.accent)
+        cur_row += 1
+        res = tmux("capture-pane", "-p", "-t", target_spec)
+        if not res.returncode and res.stdout:
+            pane_lines = [l for l in res.stdout.splitlines() if l.strip()]
+            disp_lines = pane_lines[-avail_monitor_lines:] if pane_lines else []
+            for l in disp_lines:
+                if cur_row >= max_row:
+                    break
+                put(win, cur_row, left + 2, "│ " + fit(l, box_w - 6) + " │", curses.A_DIM)
+                cur_row += 1
+        while cur_row < max_row:
+            put(win, cur_row, left + 2, "│ " + " " * (box_w - 6) + " │", curses.A_DIM)
+            cur_row += 1
+        put(win, cur_row, left + 2, "╰" + "─" * max(0, box_w - 6) + "╯", colors.accent)
 
 
 def prompt(win, title: str, label: str, placeholder: str = "") -> str | None:
@@ -805,35 +858,21 @@ def prompt(win, title: str, label: str, placeholder: str = "") -> str | None:
         while True:
             height, width = win.getmaxyx()
             if height < MIN_HEIGHT or width < MIN_WIDTH:
-                win.erase()
-                put(win, 0, 0, "터미널 크기를 늘려 주세요. Esc 취소", curses.A_BOLD)
-                win.refresh()
-                if win.get_wch() == "\x1b":
-                    return None
-                continue
+                return None
+            win.erase()
             colors = palette()
-            box_w = min(60, width - 4)
-            box_h = 6
-            top = max(1, height - box_h - 2)
-            left = max(2, (width - box_w) // 2)
-
             draw_t(win, frame, colors)
-
-            # Modern rounded prompt modal
-            put(win, top, left, "╭─ " + clip(title, box_w - 6) + " " + "─" * max(0, box_w - cell_width(title) - 6) + "╮", colors.special)
-            for r in range(1, box_h - 1):
-                put(win, top + r, left, "│" + " " * (box_w - 2) + "│", colors.special)
-            put(win, top + box_h - 1, left, "╰" + "─" * (box_w - 2) + "╯", colors.special)
-
-            start = left + 2 + cell_width(label) + 2
-            put(win, top + 1, left + 2, f"{label} ›", colors.accent)
-            put(win, top + 1, start, value or placeholder, curses.A_BOLD if value else curses.A_DIM)
-            put(win, top + 3, left + 2, "Enter 확인  ·  Esc 취소  ·  Ctrl+U 지우기", curses.A_DIM)
-
-            try:
-                win.move(top + 1, min(left + box_w - 2, start + cell_width(value)))
-            except curses.error:
-                pass
+            box_w = min(56, width - 4)
+            top = max(1, (height - 6) // 2)
+            left = max(2, (width - box_w) // 2)
+            put(win, top, left, "╭─ " + clip(title, box_w - 6) + " " + "─" * max(0, box_w - cell_width(title) - 6) + "╮", colors.accent)
+            put(win, top + 1, left, "│  " + fit(label, box_w - 6) + "  │", colors.accent)
+            input_text = value or placeholder
+            style = 0 if value else curses.A_DIM
+            put(win, top + 2, left, "│  " + fit(input_text, box_w - 6) + "  │", style)
+            put(win, top + 3, left, "│  " + fit("Enter 확인 · Esc 취소", box_w - 6) + "  │", curses.A_DIM)
+            put(win, top + 4, left, "╰" + "─" * (box_w - 2) + "╯", colors.accent)
+            put(win, top + 2, left + 4 + cell_width(value), "")
             win.refresh()
             win.timeout(85)
             try:
@@ -843,10 +882,10 @@ def prompt(win, title: str, label: str, placeholder: str = "") -> str | None:
                 continue
             finally:
                 win.timeout(-1)
-            if key in ("\n", "\r", curses.KEY_ENTER):
-                return value.strip()
             if key == "\x1b":
                 return None
+            if key in ("\n", "\r", curses.KEY_ENTER):
+                return value.strip()
             if key in ("\b", "\x7f", curses.KEY_BACKSPACE):
                 value = value[:-1]
             elif key == "\x15":
@@ -905,12 +944,16 @@ def detail(item: Item) -> list[str]:
     if item.kind == "panes":
         index, zoom, width, height, command, path, pid = item.fields
         return [f"ID / 번호   {item.key} / {index}", f"제목        {item.name}", f"크기        {width} × {height}", f"PID         {pid}", f"현재 명령   {command}", f"현재 경로   {path}", f"확대        {'예' if zoom == '1' else '아니요'}"]
+    if item.kind == "workspaces":
+        path, tag = item.fields
+        return [f"프로젝트    {item.name}", f"기술 스택   {tag}", f"경로        {path}"]
     session, width, height, created, activity, tty = item.fields
     return [f"클라이언트  {item.name}", f"세션        {session}", f"터미널      {tty}", f"크기        {width} × {height}", f"연결 시각   {datetime.fromtimestamp(int(created)):%Y-%m-%d %H:%M}", f"최근 활동   {datetime.fromtimestamp(int(activity)):%Y-%m-%d %H:%M}"]
 
 
 HELP = {
-    "sessions": ["1–9 번호로 빠른 접속", "✨ n 생성  ✏ e 이름 변경  🔗 g 그룹 복제", "⏏ t/d 현재 세션 분리 (Detach)  🗑 x 종료", "→/Space 창 목록  C 클라이언트"],
+    "sessions": ["1–9 번호로 빠른 접속", "Tab / w  프로젝트 워크스페이스 탐색", "✨ n 생성  ✏ e 이름 변경  🔗 g 그룹 복제", "⏏ t/d 현재 세션 분리 (Detach)  🗑 x 종료", "→/Space 창 목록  C 클라이언트"],
+    "workspaces": ["↵ 선택 시 해당 프로젝트 tmux 세션 즉시 생성 및 접속", "Tab / w  세션 목록으로 복귀", "↑/↓ 이동  / 검색  q 나가기"],
     "windows": ["✨ n 생성  ✏ e 이름 변경  🗑 x 종료", "⏏ t/d 현재 세션 분리 (Detach)", "m 번호 이동  s 교환  l 연결  u 해제", "b 새 세션으로 분리  →/Space 패널"],
     "panes": ["v 좌우 / h 상하 분할  ✏ e 제목  🔍 z 확대", "⏏ t/d 현재 세션 분리 (Detach)", "H/J/K/L 크기 조절  🗑 x 종료  R 회전", "b 새 창  m 다른 창에 합치기  [ 복사 모드  y 복사"],
     "clients": ["⏏ t 현재 세션 분리  d 선택 클라이언트 분리", "s 다른 세션으로 이동", "D 선택 항목 외의 클라이언트 모두 분리"],
@@ -918,7 +961,7 @@ HELP = {
 
 
 def help_screen(win, view: str) -> None:
-    panel(win, "🧭  t · TMUX 워크스페이스", ["세션·창·패널·연결을 한곳에서 관리합니다.", "", *HELP[view], "", "↑/↓·j/k 이동  Enter 선택  / 검색  i 정보", "← 이전  : 명령 팔레트  ? 도움말  q 나가기", "애니메이션 끄기: T_NO_ANIMATION=1 t"])
+    panel(win, "🧭  t · TMUX 워크스페이스", ["세션·창·패널·연결·프로젝트를 한곳에서 관리합니다.", "", *HELP.get(view, HELP["sessions"]), "", "↑/↓·j/k 이동  Enter 선택  / 검색  i 정보", "← 이전  : 명령 팔레트  ? 도움말  q 나가기", "애니메이션 끄기: T_NO_ANIMATION=1 t"])
 
 
 def action(success: str, *args: str) -> str:
@@ -982,7 +1025,6 @@ def command_menu(win) -> str | None:
         top = 8 if animated else max(1, (height - box_h) // 2)
         left = max(2, (width - box_w) // 2)
 
-        # Rounded command box
         put(win, top, left, "╭─ ⌘ 명령 팔레트 " + "─" * max(0, box_w - 18) + "╮", colors.accent)
         for r in range(1, box_h - 1):
             put(win, top + r, left, "│" + " " * (box_w - 2) + "│", colors.accent)
@@ -1038,6 +1080,12 @@ def line_for(item: Item, selected: bool, width: int, number: int | None = None) 
     mark = "❯" if selected else " "
     colors = palette()
     avail_w = max(10, width)
+    if item.kind == "workspaces":
+        path, tag = item.fields
+        name_w = min(20, max(6, avail_w - 22))
+        name_str = fit(item.name, name_w)
+        text = f"{mark} 📂 {name_str} · {tag} · {Path(path).name}"
+        return text, colors.accent if not selected else 0
     if item.kind == "sessions":
         windows, attached, *_ = item.fields
         icon = "🟢" if item.active else "⚪"

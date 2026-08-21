@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/alecthomas/chroma/v2"
@@ -84,6 +85,32 @@ func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 	}
 
 	ext := strings.ToLower(entry.Ext)
+
+	// Archive preview
+	if isArchiveExt(ext) {
+		archiveLines := previewArchive(entry.Path, maxLines, maxWidth)
+		if len(archiveLines) > 0 {
+			return strings.Join(archiveLines, "\n")
+		}
+	}
+
+	if isImageExt(ext) {
+		var lines []string
+		lines = append(lines, fmt.Sprintf("\x1b[38;2;187;154;247m🖼️  이미지 파일 : %s\x1b[0m", entry.Name))
+		lines = append(lines, fmt.Sprintf("\x1b[38;2;166;227;161m📏 파일 용량   : %s (%s)\x1b[0m", humanize.Bytes(uint64(entry.Size)), humanize.Comma(entry.Size)+" B"))
+		lines = append(lines, fmt.Sprintf("\x1b[38;2;108;112;134m⏱️ 수정 시각   : %s (%s)\x1b[0m", entry.ModTime.Format("2006-01-02 15:04:05"), RelativeTimeString(entry.ModTime)))
+		lines = append(lines, "\x1b[38;2;59;66;97m"+strings.Repeat("─", maxWidth)+"\x1b[0m")
+		lines = append(lines, "\x1b[38;2;125;207;255m┌───────────────────────────────┐\x1b[0m")
+		lines = append(lines, "\x1b[38;2;125;207;255m│\x1b[0m      \x1b[38;2;250;179;135m▲\x1b[0m                        \x1b[38;2;125;207;255m│\x1b[0m")
+		lines = append(lines, "\x1b[38;2;125;207;255m│\x1b[0m     \x1b[38;2;250;179;135m▲▲▲\x1b[0m       \x1b[38;2;249;226;175m●\x1b[0m              \x1b[38;2;125;207;255m│\x1b[0m")
+		lines = append(lines, "\x1b[38;2;125;207;255m│\x1b[0m    \x1b[38;2;166;227;161m▲▲▲▲▲\x1b[0m    \x1b[38;2;249;226;175m●●●\x1b[0m             \x1b[38;2;125;207;255m│\x1b[0m")
+		lines = append(lines, "\x1b[38;2;125;207;255m│\x1b[0m   \x1b[38;2;166;227;161m▲▲▲▲▲▲▲\x1b[0m  \x1b[38;2;137;220;235m▒▒▒▒▒▒▒\x1b[0m           \x1b[38;2;125;207;255m│\x1b[0m")
+		lines = append(lines, "\x1b[38;2;125;207;255m│\x1b[0m  \x1b[38;2;115;218;202m█████████████████████████\x1b[0m    \x1b[38;2;125;207;255m│\x1b[0m")
+		lines = append(lines, "\x1b[38;2;125;207;255m└───────────────────────────────┘\x1b[0m")
+		lines = append(lines, "\x1b[38;2;108;112;134m  터미널 그래픽 미리보기 준비 완료\x1b[0m")
+		return strings.Join(lines, "\n")
+	}
+
 	if BinaryExtensions[ext] || isBinaryFile(entry.Path) {
 		var lines []string
 		extLabel := strings.ToUpper(strings.TrimPrefix(ext, ".")) + " 미디어 파일"
@@ -161,4 +188,67 @@ func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 	}
 
 	return strings.Join(numberedLines, "\n")
+}
+
+func isArchiveExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".zip", ".tar", ".gz", ".tgz", ".bz2", ".tbz2", ".xz", ".txz", ".7z", ".rar", ".deb", ".rpm":
+		return true
+	default:
+		return false
+	}
+}
+
+func isImageExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".svg":
+		return true
+	default:
+		return false
+	}
+}
+
+func previewArchive(path string, maxLines int, maxWidth int) []string {
+	var lines []string
+	lines = append(lines, "\x1b[38;2;255;199;119m📦 압축 파일 내용 미리보기\x1b[0m")
+	lines = append(lines, "\x1b[38;2;59;66;97m"+strings.Repeat("─", maxWidth)+"\x1b[0m")
+
+	lower := strings.ToLower(path)
+	var cmd *exec.Cmd
+	if strings.HasSuffix(lower, ".zip") {
+		cmd = exec.Command("unzip", "-l", path)
+	} else if strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz") {
+		cmd = exec.Command("tar", "-ztvf", path)
+	} else if strings.HasSuffix(lower, ".tar.bz2") || strings.HasSuffix(lower, ".tbz2") {
+		cmd = exec.Command("tar", "-jtvf", path)
+	} else if strings.HasSuffix(lower, ".tar.xz") || strings.HasSuffix(lower, ".txz") {
+		cmd = exec.Command("tar", "-Jtvf", path)
+	} else if strings.HasSuffix(lower, ".tar") {
+		cmd = exec.Command("tar", "-tvf", path)
+	} else if strings.HasSuffix(lower, ".7z") || strings.HasSuffix(lower, ".rar") {
+		cmd = exec.Command("7z", "l", path)
+	}
+
+	if cmd != nil {
+		out, err := cmd.Output()
+		if err == nil {
+			rawLines := strings.Split(string(out), "\n")
+			count := 0
+			for _, l := range rawLines {
+				trimmed := strings.TrimSpace(l)
+				if trimmed == "" {
+					continue
+				}
+				if count >= maxLines-4 {
+					lines = append(lines, "\x1b[38;2;86;95;137m... (추가 항목 생략) ...\x1b[0m")
+					break
+				}
+				lines = append(lines, runewidth.Truncate(trimmed, maxWidth-2, "…"))
+				count++
+			}
+		}
+	}
+	lines = append(lines, "\x1b[38;2;59;66;97m"+strings.Repeat("─", maxWidth)+"\x1b[0m")
+	lines = append(lines, "\x1b[38;2;125;207;255m💡 X 키: 현재 폴더에 즉시 압축 해제\x1b[0m")
+	return lines
 }

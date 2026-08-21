@@ -25,34 +25,42 @@ const (
 	ModalMkdir
 	ModalRename
 	ModalAI
+	ModalBookmarks
+	ModalTheme
+	ModalArchiveExtract
 )
 
 type Model struct {
-	CurrentDir     string
-	Entries        []FileEntry
-	ParentEntries  []FileEntry
-	Cursor         int
-	ScrollOffset   int
-	Marked         map[string]bool
-	Width          int
-	Height         int
-	ShowPreview    bool
-	ShowHidden     bool
-	SortKey        string
-	SortAsc        bool
-	FilterQuery    string
-	Searching      bool
-	SearchInput    textinput.Model
-	ModalInput     textinput.Model
-	ActiveModal    ModalType
-	SelectedAIIdx  int
-	AITools        []AITool
-	PreviewContent string
-	DiskFree       string
-	StatusMessage  string
-	StatusExpiry   time.Time
-	CwdFile        string
-	Theme          Theme
+	CurrentDir          string
+	Entries             []FileEntry
+	ParentEntries       []FileEntry
+	Cursor              int
+	ScrollOffset        int
+	Marked              map[string]bool
+	Width               int
+	Height              int
+	ShowPreview         bool
+	ShowHidden          bool
+	SortKey             string
+	SortAsc             bool
+	FilterQuery         string
+	Searching           bool
+	SearchInput         textinput.Model
+	ModalInput          textinput.Model
+	ActiveModal         ModalType
+	SelectedAIIdx       int
+	AITools             []AITool
+	Bookmarks           []Bookmark
+	SelectedBookmarkIdx int
+	ThemeList           []string
+	SelectedThemeIdx    int
+	DeleteSafeMode      bool
+	PreviewContent      string
+	DiskFree            string
+	StatusMessage       string
+	StatusExpiry        time.Time
+	CwdFile             string
+	Theme               Theme
 }
 
 func InitialModel(cwdFile string) Model {
@@ -71,18 +79,21 @@ func InitialModel(cwdFile string) Model {
 	mi.Width = 40
 
 	m := Model{
-		CurrentDir:    cwd,
-		Marked:        make(map[string]bool),
-		ShowPreview:   true,
-		ShowHidden:    false,
-		SortKey:       "name",
-		SortAsc:       true,
-		SearchInput:   ti,
-		ModalInput:    mi,
-		ActiveModal:   ModalNone,
-		AITools:       LoadAITools(),
-		CwdFile:       cwdFile,
-		Theme:         DefaultTheme(),
+		CurrentDir:     cwd,
+		Marked:         make(map[string]bool),
+		ShowPreview:    true,
+		ShowHidden:     false,
+		SortKey:        "name",
+		SortAsc:        true,
+		SearchInput:    ti,
+		ModalInput:     mi,
+		ActiveModal:    ModalNone,
+		AITools:        LoadAITools(),
+		Bookmarks:      LoadBookmarks(),
+		ThemeList:      GetThemeList(),
+		DeleteSafeMode: true,
+		CwdFile:        cwdFile,
+		Theme:          DefaultTheme(),
 	}
 
 	m.ReloadDirectory()
@@ -218,14 +229,73 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.SelectedAIIdx = (m.SelectedAIIdx - 1 + len(m.AITools)) % len(m.AITools)
 					return m, nil
 				}
+				if m.ActiveModal == ModalBookmarks && len(m.Bookmarks) > 0 {
+					m.SelectedBookmarkIdx = (m.SelectedBookmarkIdx - 1 + len(m.Bookmarks)) % len(m.Bookmarks)
+					return m, nil
+				}
+				if m.ActiveModal == ModalTheme && len(m.ThemeList) > 0 {
+					m.SelectedThemeIdx = (m.SelectedThemeIdx - 1 + len(m.ThemeList)) % len(m.ThemeList)
+					m.Theme = GetTheme(m.ThemeList[m.SelectedThemeIdx])
+					return m, nil
+				}
 			case "down", "j":
 				if m.ActiveModal == ModalAI {
 					m.SelectedAIIdx = (m.SelectedAIIdx + 1) % len(m.AITools)
 					return m, nil
 				}
+				if m.ActiveModal == ModalBookmarks && len(m.Bookmarks) > 0 {
+					m.SelectedBookmarkIdx = (m.SelectedBookmarkIdx + 1) % len(m.Bookmarks)
+					return m, nil
+				}
+				if m.ActiveModal == ModalTheme && len(m.ThemeList) > 0 {
+					m.SelectedThemeIdx = (m.SelectedThemeIdx + 1) % len(m.ThemeList)
+					m.Theme = GetTheme(m.ThemeList[m.SelectedThemeIdx])
+					return m, nil
+				}
+			case "t", "T":
+				if m.ActiveModal == ModalDelete {
+					m.DeleteSafeMode = !m.DeleteSafeMode
+					return m, nil
+				}
+			case "a", "A":
+				if m.ActiveModal == ModalBookmarks {
+					newBm := Bookmark{
+						Name:     fmt.Sprintf("📁 %s", filepath.Base(m.CurrentDir)),
+						Path:     m.CurrentDir,
+						Shortcut: fmt.Sprintf("%d", len(m.Bookmarks)+1),
+					}
+					m.Bookmarks = append(m.Bookmarks, newBm)
+					SaveBookmarks(m.Bookmarks)
+					m.StatusMessage = "⭐ 현재 디렉터리가 북마크에 추가되었습니다."
+					m.StatusExpiry = time.Now().Add(2 * time.Second)
+					return m, nil
+				}
+			case "d", "D":
+				if m.ActiveModal == ModalBookmarks && len(m.Bookmarks) > 0 {
+					m.Bookmarks = append(m.Bookmarks[:m.SelectedBookmarkIdx], m.Bookmarks[m.SelectedBookmarkIdx+1:]...)
+					if m.SelectedBookmarkIdx >= len(m.Bookmarks) && m.SelectedBookmarkIdx > 0 {
+						m.SelectedBookmarkIdx = len(m.Bookmarks) - 1
+					}
+					SaveBookmarks(m.Bookmarks)
+					m.StatusMessage = "🗑️ 북마크가 삭제되었습니다."
+					m.StatusExpiry = time.Now().Add(2 * time.Second)
+					return m, nil
+				}
+			case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+				if m.ActiveModal == ModalBookmarks {
+					idx := int(msg.String()[0] - '1')
+					if idx >= 0 && idx < len(m.Bookmarks) {
+						m.CurrentDir = m.Bookmarks[idx].Path
+						m.Cursor = 0
+						m.FilterQuery = ""
+						m.ActiveModal = ModalNone
+						m.ReloadDirectory()
+						return m, nil
+					}
+				}
 			}
 
-			if m.ActiveModal == ModalMkdir || m.ActiveModal == ModalRename {
+			if m.ActiveModal == ModalMkdir || m.ActiveModal == ModalRename || m.ActiveModal == ModalArchiveExtract {
 				m.ModalInput, cmd = m.ModalInput.Update(msg)
 				return m, cmd
 			}
@@ -321,8 +391,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.FilterQuery = ""
 					m.ReloadDirectory()
 				} else {
-					if BinaryExtensions[strings.ToLower(entry.Ext)] {
-						m.StatusMessage = fmt.Sprintf("ℹ️ 이미지/미디어 파일은 vi로 편집할 수 없습니다 (%s)", entry.Name)
+					if isArchiveExt(entry.Ext) {
+						m.ActiveModal = ModalArchiveExtract
+						folderName := strings.TrimSuffix(entry.Name, entry.Ext)
+						if strings.HasSuffix(strings.ToLower(entry.Name), ".tar.gz") {
+							folderName = strings.TrimSuffix(entry.Name, ".tar.gz")
+						} else if strings.HasSuffix(strings.ToLower(entry.Name), ".tar.xz") {
+							folderName = strings.TrimSuffix(entry.Name, ".tar.xz")
+						}
+						m.ModalInput.SetValue(folderName)
+						m.ModalInput.Focus()
+						return m, textinput.Blink
+					}
+					if BinaryExtensions[strings.ToLower(entry.Ext)] || isBinaryFile(entry.Path) {
+						m.StatusMessage = fmt.Sprintf("ℹ️ 바이너리/미디어 파일은 vi로 편집할 수 없습니다 (%s)", entry.Name)
 						m.StatusExpiry = time.Now().Add(2 * time.Second)
 						return m, nil
 					}
@@ -336,6 +418,36 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						return nil
 					})
 				}
+			}
+
+		case "b", "B":
+			m.Bookmarks = LoadBookmarks()
+			m.ActiveModal = ModalBookmarks
+			m.SelectedBookmarkIdx = 0
+
+		case "T":
+			m.ActiveModal = ModalTheme
+			m.ThemeList = GetThemeList()
+			for i, t := range m.ThemeList {
+				if t == m.Theme.Name {
+					m.SelectedThemeIdx = i
+					break
+				}
+			}
+
+		case "X":
+			if len(m.Entries) > 0 && isArchiveExt(m.Entries[m.Cursor].Ext) {
+				entry := m.Entries[m.Cursor]
+				m.ActiveModal = ModalArchiveExtract
+				folderName := strings.TrimSuffix(entry.Name, entry.Ext)
+				if strings.HasSuffix(strings.ToLower(entry.Name), ".tar.gz") {
+					folderName = strings.TrimSuffix(entry.Name, ".tar.gz")
+				} else if strings.HasSuffix(strings.ToLower(entry.Name), ".tar.xz") {
+					folderName = strings.TrimSuffix(entry.Name, ".tar.xz")
+				}
+				m.ModalInput.SetValue(folderName)
+				m.ModalInput.Focus()
+				return m, textinput.Blink
 			}
 
 		case "h", "~":
@@ -414,7 +526,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "t":
 			// Open tmux session manager
-			tScript := "/home/justin/works/agit/scripts/tmux-session-picker.py"
+			tScript := "/home/justin/works/cli-tools/t/tmux-session-picker.py"
 			if _, err := os.Stat(tScript); err == nil {
 				c := exec.Command("python3", tScript)
 				return m, tea.ExecProcess(c, func(err error) tea.Msg {
@@ -433,8 +545,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "f4", "e":
 			if len(m.Entries) > 0 && !m.Entries[m.Cursor].IsDir {
 				entry := m.Entries[m.Cursor]
-				if BinaryExtensions[strings.ToLower(entry.Ext)] {
-					m.StatusMessage = fmt.Sprintf("ℹ️ 이미지/미디어 파일은 vi로 편집할 수 없습니다 (%s)", entry.Name)
+				if BinaryExtensions[strings.ToLower(entry.Ext)] || isBinaryFile(entry.Path) {
+					m.StatusMessage = fmt.Sprintf("ℹ️ 바이너리/미디어 파일은 vi로 편집할 수 없습니다 (%s)", entry.Name)
 					m.StatusExpiry = time.Now().Add(2 * time.Second)
 					return m, nil
 				}
@@ -466,6 +578,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "f8", "x", "delete":
 			if len(m.Marked) > 0 || (len(m.Entries) > 0 && m.Entries[m.Cursor].Name != "..") {
 				m.ActiveModal = ModalDelete
+				m.DeleteSafeMode = true
 			}
 
 		case "f9", "s":
@@ -517,6 +630,43 @@ func (m Model) handleModalSubmit() (tea.Model, tea.Cmd) {
 		}
 		m.ActiveModal = ModalNone
 
+	case ModalBookmarks:
+		if len(m.Bookmarks) > 0 && m.SelectedBookmarkIdx < len(m.Bookmarks) {
+			m.CurrentDir = m.Bookmarks[m.SelectedBookmarkIdx].Path
+			m.Cursor = 0
+			m.FilterQuery = ""
+			m.ActiveModal = ModalNone
+			m.ReloadDirectory()
+			return m, nil
+		}
+		m.ActiveModal = ModalNone
+
+	case ModalTheme:
+		m.ActiveModal = ModalNone
+		m.StatusMessage = fmt.Sprintf("🎨 테마 적용: %s", m.Theme.Name)
+		m.StatusExpiry = time.Now().Add(2 * time.Second)
+
+	case ModalArchiveExtract:
+		if len(m.Entries) > 0 && m.Cursor < len(m.Entries) {
+			archivePath := m.Entries[m.Cursor].Path
+			destDirName := strings.TrimSpace(m.ModalInput.Value())
+			if destDirName == "" {
+				destDirName = "."
+			}
+			targetDest := filepath.Join(m.CurrentDir, destDirName)
+			err := ExtractArchive(archivePath, targetDest)
+			if err != nil {
+				m.StatusMessage = fmt.Sprintf("❌ 압축 해제 실패: %v", err)
+			} else {
+				m.StatusMessage = fmt.Sprintf("✅ 압축 해제 완료: %s", destDirName)
+			}
+			m.StatusExpiry = time.Now().Add(3 * time.Second)
+			m.ActiveModal = ModalNone
+			m.ReloadDirectory()
+			return m, nil
+		}
+		m.ActiveModal = ModalNone
+
 	case ModalDelete:
 		targets := make([]string, 0)
 		for p := range m.Marked {
@@ -526,15 +676,24 @@ func (m Model) handleModalSubmit() (tea.Model, tea.Cmd) {
 			targets = append(targets, m.Entries[m.Cursor].Path)
 		}
 
-		count := 0
-		for _, t := range targets {
-			if err := os.RemoveAll(t); err == nil {
-				count++
+		if m.DeleteSafeMode {
+			count, err := MoveToTrash(targets)
+			if err != nil {
+				m.StatusMessage = fmt.Sprintf("❌ 휴지통 이동 실패: %v", err)
+			} else {
+				m.StatusMessage = fmt.Sprintf("🗑️ %d개 항목을 휴지통으로 안전하게 이동했습니다.", count)
 			}
+		} else {
+			count := 0
+			for _, t := range targets {
+				if err := os.RemoveAll(t); err == nil {
+					count++
+				}
+			}
+			m.StatusMessage = fmt.Sprintf("⚠️ %d개 항목 영구 삭제 완료", count)
 		}
 		m.Marked = make(map[string]bool)
-		m.StatusMessage = fmt.Sprintf("🗑️ %d개 항목 삭제 완료", count)
-		m.StatusExpiry = time.Now().Add(2 * time.Second)
+		m.StatusExpiry = time.Now().Add(3 * time.Second)
 		m.ActiveModal = ModalNone
 		m.ReloadDirectory()
 
@@ -698,8 +857,8 @@ func (m Model) renderFileList(width int, listHeight int, scrollOffset int) strin
 	colTimeW := 10
 	colSizeW := 9
 	colNameW := width - colTimeW - colSizeW - 6
-	if colNameW < 10 {
-		colNameW = 10
+	if colNameW < 12 {
+		colNameW = 12
 	}
 
 	colHeader := fmt.Sprintf("  %s %s %s %s %s",
@@ -748,21 +907,46 @@ func (m Model) renderFileList(width int, listHeight int, scrollOffset int) strin
 			timeStr = ""
 		}
 
-		displayName := runewidth.Truncate(entry.Icon+entry.Name, colNameW, "…")
+		// Git status badge
+		gitBadge := " "
+		if entry.GitStatus != "" {
+			switch entry.GitStatus {
+			case "M":
+				gitBadge = m.Theme.GitModified.Render("M")
+			case "?":
+				gitBadge = m.Theme.GitUntracked.Render("?")
+			case "A":
+				gitBadge = m.Theme.GitAdded.Render("A")
+			case "D":
+				gitBadge = m.Theme.GitDeleted.Render("D")
+			case "R":
+				gitBadge = m.Theme.GitModified.Render("R")
+			default:
+				gitBadge = m.Theme.GitModified.Render(entry.GitStatus[:1])
+			}
+		}
+
+		nameW := colNameW - 2
+		if nameW < 6 {
+			nameW = 6
+		}
+		displayName := runewidth.Truncate(entry.Icon+entry.Name, nameW, "…")
 
 		var rowStyled string
 		if isCursor {
-			rawLine := fmt.Sprintf("%s%s │ %s │ %s",
+			rawLine := fmt.Sprintf("%s%s %s │ %s │ %s",
 				markChar,
-				runewidth.FillRight(displayName, colNameW),
+				gitBadge,
+				runewidth.FillRight(displayName, nameW),
 				runewidth.FillLeft(sizeStr, colSizeW),
 				runewidth.FillRight(timeStr, colTimeW),
 			)
 			rowStyled = m.Theme.CursorRow.Render(runewidth.FillRight(rawLine, width))
 		} else if isMarked {
-			rawLine := fmt.Sprintf("%s%s │ %s │ %s",
+			rawLine := fmt.Sprintf("%s%s %s │ %s │ %s",
 				markChar,
-				runewidth.FillRight(displayName, colNameW),
+				gitBadge,
+				runewidth.FillRight(displayName, nameW),
 				runewidth.FillLeft(sizeStr, colSizeW),
 				runewidth.FillRight(timeStr, colTimeW),
 			)
@@ -771,17 +955,17 @@ func (m Model) renderFileList(width int, listHeight int, scrollOffset int) strin
 			// Elegant styled components for normal state
 			var nameStyled string
 			if entry.IsDir {
-				nameStyled = m.Theme.DirText.Render(runewidth.FillRight(displayName, colNameW))
+				nameStyled = m.Theme.DirText.Render(runewidth.FillRight(displayName, nameW))
 			} else if entry.IsExec {
-				nameStyled = m.Theme.ExecText.Render(runewidth.FillRight(displayName, colNameW))
+				nameStyled = m.Theme.ExecText.Render(runewidth.FillRight(displayName, nameW))
 			} else {
-				nameStyled = m.Theme.DocText.Render(runewidth.FillRight(displayName, colNameW))
+				nameStyled = m.Theme.DocText.Render(runewidth.FillRight(displayName, nameW))
 			}
 
 			sizeStyled := m.Theme.DimText.Render(runewidth.FillLeft(sizeStr, colSizeW))
 			timeStyled := m.Theme.DimText.Render(runewidth.FillRight(timeStr, colTimeW))
 
-			rowStyled = fmt.Sprintf("  %s %s %s %s %s", nameStyled, sep, sizeStyled, sep, timeStyled)
+			rowStyled = fmt.Sprintf("  %s %s %s %s %s %s", gitBadge, nameStyled, sep, sizeStyled, sep, timeStyled)
 		}
 		rows = append(rows, rowStyled)
 	}
@@ -870,16 +1054,19 @@ func (m Model) renderModal() string {
 		helpText := `🧭 HDIR (H 파일 매니저) 가이드
 
 ↑/↓, j/k        : 커서 이동
-Enter, l, →     : 폴더 진입 / vim 편집기 열기
+Enter, l, →     : 폴더 진입 / 파일 편집 / 압축 해제
 Backspace, ←    : 상위 디렉터리 (..)
 h, ~            : 홈 디렉터리 (~/)로 이동
 Space           : 파일 다중 선택 (마킹)
+b               : ⭐ 디렉터리 북마크 (즐겨찾기)
+T               : 🎨 컬러 테마 팔레트 전환
+X               : 📦 압축 파일 즉시 해제
 /               : 실시간 퍼지 검색
 p               : 실시간 미리보기 토글
 .               : 숨김 파일(Dotfiles) 토글
 a               : 🤖 AI 도구 (Claude / Codex / AGY)
 t               : 🪟 tmux 워크스페이스 전환
-F1 ~ F10        : 기능키 바 실행
+F1 ~ F10        : 기능키 바 실행 (F8: 안전 삭제)
 q, Esc          : 종료`
 		return m.Theme.ModalBox.Render(helpText)
 
@@ -896,6 +1083,7 @@ q, Esc          : 종료`
 크기       : %s (%s bytes)
 수정 일시  : %s (%s)
 접근 권한  : %s
+Git 상태   : %s
 디스크여유 : %s
 
 [ 아무 키나 누르면 닫힙니다 ]`,
@@ -906,12 +1094,58 @@ q, Esc          : 종료`
 			e.ModTime.Format("2006-01-02 15:04:05"),
 			RelativeTimeString(e.ModTime),
 			e.Mode.String(),
+			map[bool]string{true: e.GitStatus, false: "정상 (Clean)"}[e.GitStatus != ""],
 			m.DiskFree,
 		)
 		return m.Theme.ModalBox.Render(info)
 
+	case ModalBookmarks:
+		var rows []string
+		rows = append(rows, "⭐ 디렉터리 북마크 (즐겨찾기)\n")
+		for i, bm := range m.Bookmarks {
+			cursor := "  "
+			line := fmt.Sprintf("[%s] %s  (%s)", bm.Shortcut, bm.Name, bm.Path)
+			if i == m.SelectedBookmarkIdx {
+				cursor = "> "
+				rows = append(rows, m.Theme.CursorRow.Render(cursor+line))
+			} else {
+				rows = append(rows, m.Theme.NormalRow.Render(cursor+line))
+			}
+		}
+		rows = append(rows, "\n[ 1-9/Enter: 이동 ]  [ a: 현재 폴더 추가 ]  [ d: 삭제 ]  [ Esc: 닫기 ]")
+		return m.Theme.ModalBox.Render(strings.Join(rows, "\n"))
+
+	case ModalTheme:
+		var rows []string
+		rows = append(rows, "🎨 컬러 테마 팔레트 선택\n")
+		for i, tName := range m.ThemeList {
+			cursor := "  "
+			line := fmt.Sprintf("%-15s", tName)
+			if tName == m.Theme.Name {
+				line += " (현재 적용됨) ✓"
+			}
+			if i == m.SelectedThemeIdx {
+				cursor = "> "
+				rows = append(rows, m.Theme.CursorRow.Render(cursor+line))
+			} else {
+				rows = append(rows, m.Theme.NormalRow.Render(cursor+line))
+			}
+		}
+		rows = append(rows, "\n[ ↑/↓: 선택 (실시간 반영) ]  [ Enter: 확인 ]  [ Esc: 닫기 ]")
+		return m.Theme.ModalBox.Render(strings.Join(rows, "\n"))
+
+	case ModalArchiveExtract:
+		return m.Theme.ModalBox.Render("📦 압축 파일 해제\n\n대상 하위 폴더 이름:\n" + m.ModalInput.View() + "\n\n[ Enter: 현재 디렉터리에 압축 해제 ]    [ Esc: 취소 ]")
+
 	case ModalDelete:
-		msg := "선택한 항목을 정말 삭제하시겠습니까?\n\n[ Enter: 삭제 ]    [ Esc: 취소 ]"
+		modeStr := "안전 삭제 (휴지통으로 이동)"
+		if !m.DeleteSafeMode {
+			modeStr = "⚠️ 영구 삭제 (복구 불가)"
+		}
+		msg := fmt.Sprintf("🗑️ 파일 삭제 확인\n\n현재 모드: %s\n\n[ Enter: 실행 ]  [ t: 모드 전환 (휴지통 ↔ 영구삭제) ]  [ Esc: 취소 ]", modeStr)
+		if m.DeleteSafeMode {
+			return m.Theme.ModalBox.Render(msg)
+		}
 		return m.Theme.DangerModalBox.Render(msg)
 
 	case ModalMkdir:

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"strings"
+
 	"github.com/charmbracelet/lipgloss"
 )
 
 type Theme struct {
+	Name            string
 	HeaderBar       lipgloss.Style
 	Breadcrumb      lipgloss.Style
 	DiskUsage       lipgloss.Style
@@ -24,28 +27,160 @@ type Theme struct {
 	FKeyLabel       lipgloss.Style
 	ModalBox        lipgloss.Style
 	DangerModalBox  lipgloss.Style
+	GitModified     lipgloss.Style
+	GitUntracked    lipgloss.Style
+	GitAdded        lipgloss.Style
+	GitDeleted      lipgloss.Style
+}
+
+func GetThemeList() []string {
+	return []string{"tokyo-night", "catppuccin", "nord", "gruvbox", "dracula", "cyberpunk"}
 }
 
 func DefaultTheme() Theme {
-	// Sophisticated Tokyo Night / Dark Slate Pro Luxury Palette
-	cBgDark        := lipgloss.Color("#16161e")
-	cSurface       := lipgloss.Color("#1f2335")
-	cSurfaceBorder := lipgloss.Color("#292e42")
-	cBorder        := lipgloss.Color("#3b4261")
-	cMuted         := lipgloss.Color("#565f89")
-	cText          := lipgloss.Color("#c0caf5")
-	cTextBright    := lipgloss.Color("#ffffff")
-	cCursorBg      := lipgloss.Color("#283457")
-	cMarkedBg      := lipgloss.Color("#3b382f")
-	cMarkedText    := lipgloss.Color("#ffc777")
-	cBlue          := lipgloss.Color("#7aa2f7")
-	cCyan          := lipgloss.Color("#7dcfff")
-	cMint          := lipgloss.Color("#73daca")
-	cGreen         := lipgloss.Color("#9ece6a")
-	cPurple        := lipgloss.Color("#bb9af7")
-	cRed           := lipgloss.Color("#f7768e")
+	return GetTheme("tokyo-night")
+}
+
+func GetTheme(name string) Theme {
+	var (
+		cBgDark        lipgloss.Color
+		cSurface       lipgloss.Color
+		cSurfaceBorder lipgloss.Color
+		cBorder        lipgloss.Color
+		cMuted         lipgloss.Color
+		cText          lipgloss.Color
+		cTextBright    lipgloss.Color
+		cCursorBg      lipgloss.Color
+		cMarkedBg      lipgloss.Color
+		cMarkedText    lipgloss.Color
+		cBlue          lipgloss.Color
+		cCyan          lipgloss.Color
+		cMint          lipgloss.Color
+		cGreen         lipgloss.Color
+		cPurple        lipgloss.Color
+		cRed           lipgloss.Color
+		cOrange        lipgloss.Color
+	)
+
+	switch strings.ToLower(name) {
+	case "catppuccin":
+		cBgDark = lipgloss.Color("#1e1e2e")
+		cSurface = lipgloss.Color("#313244")
+		cSurfaceBorder = lipgloss.Color("#45475a")
+		cBorder = lipgloss.Color("#585b70")
+		cMuted = lipgloss.Color("#7f849c")
+		cText = lipgloss.Color("#cdd6f4")
+		cTextBright = lipgloss.Color("#ffffff")
+		cCursorBg = lipgloss.Color("#45475a")
+		cMarkedBg = lipgloss.Color("#585b70")
+		cMarkedText = lipgloss.Color("#f9e2af")
+		cBlue = lipgloss.Color("#89b4fa")
+		cCyan = lipgloss.Color("#89dceb")
+		cMint = lipgloss.Color("#94e2d5")
+		cGreen = lipgloss.Color("#a6e3a1")
+		cPurple = lipgloss.Color("#cba6f7")
+		cRed = lipgloss.Color("#f38ba8")
+		cOrange = lipgloss.Color("#fab387")
+
+	case "nord":
+		cBgDark = lipgloss.Color("#242933")
+		cSurface = lipgloss.Color("#2e3440")
+		cSurfaceBorder = lipgloss.Color("#3b4252")
+		cBorder = lipgloss.Color("#4c566a")
+		cMuted = lipgloss.Color("#616e88")
+		cText = lipgloss.Color("#eceff4")
+		cTextBright = lipgloss.Color("#ffffff")
+		cCursorBg = lipgloss.Color("#3b4252")
+		cMarkedBg = lipgloss.Color("#434c5e")
+		cMarkedText = lipgloss.Color("#ebcb8b")
+		cBlue = lipgloss.Color("#81a1c1")
+		cCyan = lipgloss.Color("#88c0d0")
+		cMint = lipgloss.Color("#8fbcbb")
+		cGreen = lipgloss.Color("#a3be8c")
+		cPurple = lipgloss.Color("#b48ead")
+		cRed = lipgloss.Color("#bf616a")
+		cOrange = lipgloss.Color("#d08770")
+
+	case "gruvbox":
+		cBgDark = lipgloss.Color("#1d2021")
+		cSurface = lipgloss.Color("#282828")
+		cSurfaceBorder = lipgloss.Color("#3c3836")
+		cBorder = lipgloss.Color("#504945")
+		cMuted = lipgloss.Color("#7c6f64")
+		cText = lipgloss.Color("#ebdbb2")
+		cTextBright = lipgloss.Color("#fbf1c7")
+		cCursorBg = lipgloss.Color("#3c3836")
+		cMarkedBg = lipgloss.Color("#504945")
+		cMarkedText = lipgloss.Color("#fabd2f")
+		cBlue = lipgloss.Color("#83a598")
+		cCyan = lipgloss.Color("#8ec07c")
+		cMint = lipgloss.Color("#b8bb26")
+		cGreen = lipgloss.Color("#b8bb26")
+		cPurple = lipgloss.Color("#d3869b")
+		cRed = lipgloss.Color("#fb4934")
+		cOrange = lipgloss.Color("#fe8019")
+
+	case "dracula":
+		cBgDark = lipgloss.Color("#21222c")
+		cSurface = lipgloss.Color("#282a36")
+		cSurfaceBorder = lipgloss.Color("#44475a")
+		cBorder = lipgloss.Color("#6272a4")
+		cMuted = lipgloss.Color("#95a5a6")
+		cText = lipgloss.Color("#f8f8f2")
+		cTextBright = lipgloss.Color("#ffffff")
+		cCursorBg = lipgloss.Color("#44475a")
+		cMarkedBg = lipgloss.Color("#6272a4")
+		cMarkedText = lipgloss.Color("#f1fa8c")
+		cBlue = lipgloss.Color("#8be9fd")
+		cCyan = lipgloss.Color("#8be9fd")
+		cMint = lipgloss.Color("#50fa7b")
+		cGreen = lipgloss.Color("#50fa7b")
+		cPurple = lipgloss.Color("#bd93f9")
+		cRed = lipgloss.Color("#ff5555")
+		cOrange = lipgloss.Color("#ffb86c")
+
+	case "cyberpunk":
+		cBgDark = lipgloss.Color("#080811")
+		cSurface = lipgloss.Color("#121124")
+		cSurfaceBorder = lipgloss.Color("#2a1e4e")
+		cBorder = lipgloss.Color("#ff007f")
+		cMuted = lipgloss.Color("#625884")
+		cText = lipgloss.Color("#e0f7fa")
+		cTextBright = lipgloss.Color("#ffffff")
+		cCursorBg = lipgloss.Color("#2c1654")
+		cMarkedBg = lipgloss.Color("#4a154b")
+		cMarkedText = lipgloss.Color("#ffe600")
+		cBlue = lipgloss.Color("#00e5ff")
+		cCyan = lipgloss.Color("#00ffff")
+		cMint = lipgloss.Color("#00ff9f")
+		cGreen = lipgloss.Color("#00ff66")
+		cPurple = lipgloss.Color("#d500f9")
+		cRed = lipgloss.Color("#ff0055")
+		cOrange = lipgloss.Color("#ff9100")
+
+	default: // "tokyo-night"
+		name = "tokyo-night"
+		cBgDark = lipgloss.Color("#16161e")
+		cSurface = lipgloss.Color("#1f2335")
+		cSurfaceBorder = lipgloss.Color("#292e42")
+		cBorder = lipgloss.Color("#3b4261")
+		cMuted = lipgloss.Color("#565f89")
+		cText = lipgloss.Color("#c0caf5")
+		cTextBright = lipgloss.Color("#ffffff")
+		cCursorBg = lipgloss.Color("#283457")
+		cMarkedBg = lipgloss.Color("#3b382f")
+		cMarkedText = lipgloss.Color("#ffc777")
+		cBlue = lipgloss.Color("#7aa2f7")
+		cCyan = lipgloss.Color("#7dcfff")
+		cMint = lipgloss.Color("#73daca")
+		cGreen = lipgloss.Color("#9ece6a")
+		cPurple = lipgloss.Color("#bb9af7")
+		cRed = lipgloss.Color("#f7768e")
+		cOrange = lipgloss.Color("#ff9e3b")
+	}
 
 	return Theme{
+		Name: name,
 		HeaderBar: lipgloss.NewStyle().
 			Background(cSurface).
 			Foreground(cText).
@@ -127,5 +262,20 @@ func DefaultTheme() Theme {
 			BorderForeground(cRed).
 			Background(cBgDark).
 			Padding(1, 2),
+
+		GitModified: lipgloss.NewStyle().
+			Foreground(cOrange).
+			Bold(true),
+
+		GitUntracked: lipgloss.NewStyle().
+			Foreground(cCyan),
+
+		GitAdded: lipgloss.NewStyle().
+			Foreground(cGreen).
+			Bold(true),
+
+		GitDeleted: lipgloss.NewStyle().
+			Foreground(cRed).
+			Bold(true),
 	}
 }
