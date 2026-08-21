@@ -138,7 +138,36 @@ func (m *Model) ReloadDirectory() {
 		m.ParentEntries = nil
 	}
 
+	m.AdjustScroll()
 	m.UpdatePreview()
+}
+
+func (m *Model) AdjustScroll() {
+	mainHeight := m.Height - 3
+	if mainHeight < 4 {
+		mainHeight = 4
+	}
+	listHeight := mainHeight - 1
+	if listHeight < 1 {
+		listHeight = 1
+	}
+
+	if m.Cursor < m.ScrollOffset {
+		m.ScrollOffset = m.Cursor
+	} else if m.Cursor >= m.ScrollOffset+listHeight {
+		m.ScrollOffset = m.Cursor - listHeight + 1
+	}
+
+	if m.ScrollOffset < 0 {
+		m.ScrollOffset = 0
+	}
+	maxScroll := len(m.Entries) - listHeight
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if m.ScrollOffset > maxScroll {
+		m.ScrollOffset = maxScroll
+	}
 }
 
 func (m *Model) UpdatePreview() {
@@ -171,6 +200,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.Width = msg.Width
 		m.Height = msg.Height
+		m.AdjustScroll()
 		m.UpdatePreview()
 		return m, nil
 
@@ -232,39 +262,54 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "up", "k":
 			if m.Cursor > 0 {
 				m.Cursor--
+				m.AdjustScroll()
 				m.UpdatePreview()
 			}
 
 		case "down", "j":
 			if m.Cursor < len(m.Entries)-1 {
 				m.Cursor++
+				m.AdjustScroll()
 				m.UpdatePreview()
 			}
 
 		case "home", "g":
 			m.Cursor = 0
+			m.AdjustScroll()
 			m.UpdatePreview()
 
 		case "G", "end":
 			if len(m.Entries) > 0 {
 				m.Cursor = len(m.Entries) - 1
+				m.AdjustScroll()
 				m.UpdatePreview()
 			}
 
 		case "pgup", "ctrl+u":
-			pageSize := m.Height - 6
+			pageSize := m.Height - 4
+			if pageSize < 1 {
+				pageSize = 1
+			}
 			m.Cursor -= pageSize
 			if m.Cursor < 0 {
 				m.Cursor = 0
 			}
+			m.AdjustScroll()
 			m.UpdatePreview()
 
 		case "pgdown", "ctrl+d":
-			pageSize := m.Height - 6
+			pageSize := m.Height - 4
+			if pageSize < 1 {
+				pageSize = 1
+			}
 			m.Cursor += pageSize
 			if m.Cursor >= len(m.Entries) {
 				m.Cursor = len(m.Entries) - 1
+				if m.Cursor < 0 {
+					m.Cursor = 0
+				}
 			}
+			m.AdjustScroll()
 			m.UpdatePreview()
 
 		case "enter", "l", "right":
@@ -316,6 +361,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						break
 					}
 				}
+				m.AdjustScroll()
 				m.UpdatePreview()
 			}
 
@@ -330,6 +376,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 					if m.Cursor < len(m.Entries)-1 {
 						m.Cursor++
+						m.AdjustScroll()
 						m.UpdatePreview()
 					}
 				}
@@ -541,13 +588,29 @@ func (m Model) View() string {
 
 	// 2. Main Content Layout (Miller Columns / Dual Pane)
 	mainHeight := m.Height - 3
+	if mainHeight < 4 {
+		mainHeight = 4
+	}
 	listHeight := mainHeight - 1
+	if listHeight < 1 {
+		listHeight = 1
+	}
 
-	// Adjust scroll offset
-	if m.Cursor < m.ScrollOffset {
-		m.ScrollOffset = m.Cursor
-	} else if m.Cursor >= m.ScrollOffset+listHeight {
-		m.ScrollOffset = m.Cursor - listHeight + 1
+	scrollOffset := m.ScrollOffset
+	if m.Cursor < scrollOffset {
+		scrollOffset = m.Cursor
+	} else if m.Cursor >= scrollOffset+listHeight {
+		scrollOffset = m.Cursor - listHeight + 1
+	}
+	if scrollOffset < 0 {
+		scrollOffset = 0
+	}
+	maxScroll := len(m.Entries) - listHeight
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if scrollOffset > maxScroll {
+		scrollOffset = maxScroll
 	}
 
 	var mainView string
@@ -557,12 +620,12 @@ func (m Model) View() string {
 		fileListW := int(float64(m.Width) * 0.46)
 		previewW := m.Width - fileListW - 1
 
-		fileListView := m.renderFileList(fileListW, listHeight)
+		fileListView := m.renderFileList(fileListW, listHeight, scrollOffset)
 		previewView := m.renderPreviewPane(previewW, mainHeight)
 
 		mainView = lipgloss.JoinHorizontal(lipgloss.Top, fileListView, " ", previewView)
 	} else {
-		mainView = m.renderFileList(m.Width, listHeight)
+		mainView = m.renderFileList(m.Width, listHeight, scrollOffset)
 	}
 
 	// 3. Status Bar
@@ -631,7 +694,7 @@ func (m Model) View() string {
 	return fullPage
 }
 
-func (m Model) renderFileList(width int, listHeight int) string {
+func (m Model) renderFileList(width int, listHeight int, scrollOffset int) string {
 	colTimeW := 10
 	colSizeW := 9
 	colNameW := width - colTimeW - colSizeW - 6
@@ -652,12 +715,12 @@ func (m Model) renderFileList(width int, listHeight int) string {
 	rows = append(rows, headerRow)
 
 	visible := m.Entries
-	if m.ScrollOffset < len(visible) {
-		end := m.ScrollOffset + listHeight
+	if scrollOffset < len(visible) {
+		end := scrollOffset + listHeight
 		if end > len(visible) {
 			end = len(visible)
 		}
-		visible = visible[m.ScrollOffset:end]
+		visible = visible[scrollOffset:end]
 	} else {
 		visible = nil
 	}
@@ -665,7 +728,7 @@ func (m Model) renderFileList(width int, listHeight int) string {
 	sep := m.Theme.ColumnBorder.Render("│")
 
 	for i, entry := range visible {
-		realIdx := m.ScrollOffset + i
+		realIdx := scrollOffset + i
 		isCursor := realIdx == m.Cursor
 		isMarked := m.Marked[entry.Path]
 

@@ -901,11 +901,12 @@ def hdir_main(win) -> str | None:
         if is_wide:
             put(win, main_top, file_list_w, " ")
 
-        list_height = main_height - 1
+        list_height = max(1, main_height - 1)
         if cursor_idx < scroll_offset:
             scroll_offset = cursor_idx
         elif cursor_idx >= scroll_offset + list_height:
             scroll_offset = cursor_idx - list_height + 1
+        scroll_offset = max(0, min(scroll_offset, max(0, len(entries) - list_height)))
 
         visible_entries = entries[scroll_offset:scroll_offset + list_height]
         for r, entry in enumerate(visible_entries):
