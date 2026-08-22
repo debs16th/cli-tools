@@ -126,13 +126,15 @@ func GetGitStatusMap(dir string) map[string]string {
 	return statusMap
 }
 
-func ReadDirEntries(dir string, showHidden bool, sortKey string, sortAsc bool) ([]FileEntry, error) {
+func ReadDirEntries(dir string, showHidden bool, sortKey string, sortAsc bool, gitStatus map[string]string) ([]FileEntry, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 
-	gitStatus := GetGitStatusMap(dir)
+	if gitStatus == nil {
+		gitStatus = GetGitStatusMap(dir)
+	}
 
 	var results []FileEntry
 	for _, e := range entries {
@@ -230,11 +232,20 @@ func MoveToTrash(paths []string) (int, error) {
 		if _, err := os.Stat(targetPath); err == nil {
 			targetPath = filepath.Join(trashFilesDir, fmt.Sprintf("%s_%d", baseName, time.Now().UnixNano()))
 		}
-		if err := os.Rename(p, targetPath); err == nil {
+		err := os.Rename(p, targetPath)
+		if err != nil {
+			if cmdErr := exec.Command("cp", "-a", p, targetPath).Run(); cmdErr == nil {
+				_ = os.RemoveAll(p)
+				err = nil
+			}
+		}
+		if err == nil {
 			infoPath := filepath.Join(trashInfoDir, filepath.Base(targetPath)+".trashinfo")
 			infoContent := fmt.Sprintf("[Trash Info]\nPath=%s\nDeletionDate=%s\n", p, time.Now().Format("2006-01-02T15:04:05"))
 			_ = os.WriteFile(infoPath, []byte(infoContent), 0644)
 			successCount++
+		} else {
+			return successCount, err
 		}
 	}
 	return successCount, nil

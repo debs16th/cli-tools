@@ -753,7 +753,7 @@ def draw_t(win, frame: int, colors: Colors, top: int = 1, left: int | None = Non
     return True
 
 
-def draw_hud(win, top: int, left: int, box_w: int, box_h: int, item: Item | None, frame: int, colors: Colors, sessions_count: int = 0) -> None:
+def draw_hud(win, top: int, left: int, box_w: int, box_h: int, item: Item | None, frame: int, colors: Colors, sessions_count: int = 0, session: str | None = None) -> None:
     """Draw the futuristic AI telemetry and live inspection HUD dashboard."""
     height, width = win.getmaxyx()
     if box_w < 20 or box_h < 4 or top >= height - 2 or left >= width - 2:
@@ -831,7 +831,12 @@ def draw_hud(win, top: int, left: int, box_w: int, box_h: int, item: Item | None
     # Live Terminal Output Monitor
     avail_monitor_lines = max_row - cur_row - 2
     if item and avail_monitor_lines >= 3 and item.kind in ("sessions", "windows", "panes"):
-        target_spec = item.name if item.kind == "sessions" else f"{item.key}"
+        if item.kind == "sessions":
+            target_spec = item.name
+        elif item.kind == "windows" and session:
+            target_spec = f"{session}:{item.key}"
+        else:
+            target_spec = f"{item.key}"
         put(win, cur_row, left + 2, "╭─ 📺 LIVE MONITOR " + "─" * max(0, box_w - 23) + "╮", colors.accent)
         cur_row += 1
         res = tmux("capture-pane", "-p", "-t", target_spec)
@@ -1118,7 +1123,7 @@ def line_for(item: Item, selected: bool, width: int, number: int | None = None) 
 def picker(win) -> tuple[str, str | None] | None:
     set_cursor(0); win.keypad(True)
     view, session, window = "sessions", None, None
-    selected = {name: 0 for name in ("sessions", "windows", "panes", "clients")}
+    selected = {name: 0 for name in ("sessions", "windows", "panes", "clients", "workspaces")}
     message = ""
     items: list[Item] = []
     loaded_context: tuple[str, str | None, str | None] | None = None
@@ -1151,8 +1156,8 @@ def picker(win) -> tuple[str, str | None] | None:
             left_w = split_x - 4
 
             # Left Navigation Header
-            crumb = "🧭 t / " + ("💻 클라이언트" if view == "clients" else "세션" + (f" / {session}" if session else "") + (f" / 🪟 {window}" if window else ""))
-            descriptions = {"sessions": "tmux 워크스페이스 관리", "windows": f"‘{session}’ 창 관리", "panes": f"‘{session}:{window}’ 패널", "clients": "연결된 터미널"}
+            crumb = "🧭 t / " + ("📁 워크스페이스" if view == "workspaces" else "💻 클라이언트" if view == "clients" else "세션" + (f" / {session}" if session else "") + (f" / 🪟 {window}" if window else ""))
+            descriptions = {"sessions": "tmux 워크스페이스 관리", "windows": f"‘{session}’ 창 관리", "panes": f"‘{session}:{window}’ 패널", "clients": "연결된 터미널", "workspaces": "📁 프로젝트 워크스페이스 탐색"}
             put(win, 1, 2, clip(crumb, left_w), colors.accent)
             put(win, 2, 2, clip(descriptions[view], left_w), curses.A_DIM)
             put(win, 3, 2, "─" * left_w, curses.A_DIM)
@@ -1180,11 +1185,11 @@ def picker(win) -> tuple[str, str | None] | None:
             has_t = draw_t(win, animation_frame, colors, top=1, left=t_left)
             hud_top = 10 if (has_t and height >= 18) else (8 if has_t else 1)
             hud_h = max(4, height - hud_top - 1)
-            draw_hud(win, hud_top, right_left + 1, right_w - 2, hud_h, selected_item, animation_frame, colors, len(items) if view == "sessions" else 0)
+            draw_hud(win, hud_top, right_left + 1, right_w - 2, hud_h, selected_item, animation_frame, colors, len(items) if view == "sessions" else 0, session=session)
 
         else:
-            crumb = "🧭 t / " + ("💻 클라이언트" if view == "clients" else "세션" + (f" / {session}" if session else "") + (f" / 🪟 {window}" if window else ""))
-            descriptions = {"sessions": "tmux 워크스페이스를 만들고 전환합니다", "windows": f"‘{session}’의 창을 관리합니다", "panes": f"‘{session}:{window}’의 패널을 관리합니다", "clients": "연결된 터미널을 관리합니다"}
+            crumb = "🧭 t / " + ("📁 워크스페이스" if view == "workspaces" else "💻 클라이언트" if view == "clients" else "세션" + (f" / {session}" if session else "") + (f" / 🪟 {window}" if window else ""))
+            descriptions = {"sessions": "tmux 워크스페이스를 만들고 전환합니다", "windows": f"‘{session}’의 창을 관리합니다", "panes": f"‘{session}:{window}’의 패널을 관리합니다", "clients": "연결된 터미널을 관리합니다", "workspaces": "📁 프로젝트 워크스페이스를 탐색합니다"}
             animated = draw_t(win, animation_frame, colors)
             header = 10 if animated else 1
             list_start = header + 4
@@ -1198,7 +1203,12 @@ def picker(win) -> tuple[str, str | None] | None:
         if message: put(win, height - 3, 2, message, colors.danger if message.startswith("❌") else colors.warning)
         is_in_tmux = current_client() is not None
         detach_hint = "⏏ t 분리  " if is_in_tmux else ""
-        footer = f"{detach_hint}1-9 빠른 접속  ↵ 선택  n 생성  e 이름  : 명령  ? 도움말" if view == "sessions" else f"{detach_hint}↵ 선택  n 생성  e 이름  ← 이전  : 명령  ? 도움말  q 나가기"
+        if view == "workspaces":
+            footer = f"{detach_hint}↵ 세션 생성·접속  Tab 세션 목록  ↑↓ 이동  / 검색  q 나가기"
+        elif view == "sessions":
+            footer = f"{detach_hint}Tab 워크스페이스  1-9 빠른 접속  ↵ 선택  n 생성  e 이름  : 명령  ? 도움말"
+        else:
+            footer = f"{detach_hint}↵ 선택  n 생성  e 이름  ← 이전  : 명령  ? 도움말  q 나가기"
         put(win, height - 2, 2, footer, curses.A_DIM)
         win.refresh()
         win.timeout(85)
@@ -1221,11 +1231,11 @@ def picker(win) -> tuple[str, str | None] | None:
             continue
         if key in (curses.KEY_UP, "k") and items: selected[view] = (selected[view] - 1) % len(items); continue
         if key in (curses.KEY_DOWN, "j") and items: selected[view] = (selected[view] + 1) % len(items); continue
-        if key in (curses.KEY_LEFT, "", ""):
+        if key in (curses.KEY_LEFT, "\b", "\x7f", curses.KEY_BACKSPACE):
             if view == "panes": view, window = "windows", None
             elif view in ("windows", "clients"): view, session = "sessions", None
             continue
-        if key in ("q", ""):
+        if key in ("q", " "):
             if view == "panes": view, window = "windows", None
             elif view in ("windows", "clients"): view, session = "sessions", None
             else: return None
@@ -1263,6 +1273,11 @@ def picker(win) -> tuple[str, str | None] | None:
             if current_client(): return "detach", None
             message = "tmux 안에서 실행 중일 때만 분리할 수 있습니다."
             continue
+
+        if key in ("\t", "w") and view in ("sessions", "workspaces"):
+            view = "workspaces" if view == "sessions" else "sessions"
+            continue
+
         item = items[selected[view]] if items else None
         if view == "sessions":
             if key == "C": view = "clients"
@@ -1343,6 +1358,19 @@ def picker(win) -> tuple[str, str | None] | None:
             elif key == "s":
                 other = prompt(win, "🔀  클라이언트 이동", "대상 세션", item.fields[0])
                 if other: message = action("클라이언트를 이동했습니다.", "switch-client", "-c", item.key, "-t", other)
+        elif view == "workspaces":
+            if key in ("\n", "\r", curses.KEY_ENTER) and item:
+                # Create a new tmux session at the project path and connect
+                path, tag = item.fields
+                sess_name = item.name.replace(".", "-").replace(":", "-")
+                # Check if session already exists
+                existing = tmux("has-session", "-t", f"={sess_name}")
+                if existing.returncode != 0:
+                    result = tmux("new-session", "-d", "-s", sess_name, "-c", path)
+                    if result.returncode:
+                        message = f"❌  {error(result)}"
+                        continue
+                return "connect", sess_name
 
 
 def main() -> int:

@@ -61,10 +61,10 @@ func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 		}
 
 		var lines []string
-		badgeDir := fmt.Sprintf("\x1b[38;2;125;207;255m📁 디렉터리: %d개\x1b[0m", dirCount)
-		badgeFile := fmt.Sprintf("\x1b[38;2;192;202;245m📄 파일: %d개\x1b[0m", fileCount)
+		badgeDir := fmt.Sprintf("📁 디렉터리: %d개", dirCount)
+		badgeFile := fmt.Sprintf("📄 파일: %d개", fileCount)
 		lines = append(lines, fmt.Sprintf("%s   %s", badgeDir, badgeFile))
-		lines = append(lines, "\x1b[38;2;59;66;97m" + strings.Repeat("─", maxWidth) + "\x1b[0m")
+		lines = append(lines, "" + strings.Repeat("─", maxWidth) + "")
 
 		limit := maxLines - 3
 		if limit > len(subEntries) {
@@ -73,13 +73,13 @@ func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 		for i := 0; i < limit; i++ {
 			se := subEntries[i]
 			icon := "📄 "
-			colorCode := "\x1b[38;2;192;202;245m"
+			colorCode := ""
 			if se.IsDir() {
 				icon = "📁 "
-				colorCode = "\x1b[38;2;125;207;255m"
+				colorCode = ""
 			}
 			itemName := runewidth.Truncate(se.Name(), maxWidth-4, "…")
-			lines = append(lines, fmt.Sprintf("%s%s%s\x1b[0m", colorCode, icon, itemName))
+			lines = append(lines, fmt.Sprintf("%s%s%s", colorCode, icon, itemName))
 		}
 		return strings.Join(lines, "\n")
 	}
@@ -96,18 +96,18 @@ func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 
 	if isImageExt(ext) {
 		var lines []string
-		lines = append(lines, fmt.Sprintf("\x1b[38;2;187;154;247m🖼️  이미지 파일 : %s\x1b[0m", entry.Name))
-		lines = append(lines, fmt.Sprintf("\x1b[38;2;166;227;161m📏 파일 용량   : %s (%s)\x1b[0m", humanize.Bytes(uint64(entry.Size)), humanize.Comma(entry.Size)+" B"))
-		lines = append(lines, fmt.Sprintf("\x1b[38;2;108;112;134m⏱️ 수정 시각   : %s (%s)\x1b[0m", entry.ModTime.Format("2006-01-02 15:04:05"), RelativeTimeString(entry.ModTime)))
-		lines = append(lines, "\x1b[38;2;59;66;97m"+strings.Repeat("─", maxWidth)+"\x1b[0m")
-		lines = append(lines, "\x1b[38;2;125;207;255m┌───────────────────────────────┐\x1b[0m")
-		lines = append(lines, "\x1b[38;2;125;207;255m│\x1b[0m      \x1b[38;2;250;179;135m▲\x1b[0m                        \x1b[38;2;125;207;255m│\x1b[0m")
-		lines = append(lines, "\x1b[38;2;125;207;255m│\x1b[0m     \x1b[38;2;250;179;135m▲▲▲\x1b[0m       \x1b[38;2;249;226;175m●\x1b[0m              \x1b[38;2;125;207;255m│\x1b[0m")
-		lines = append(lines, "\x1b[38;2;125;207;255m│\x1b[0m    \x1b[38;2;166;227;161m▲▲▲▲▲\x1b[0m    \x1b[38;2;249;226;175m●●●\x1b[0m             \x1b[38;2;125;207;255m│\x1b[0m")
-		lines = append(lines, "\x1b[38;2;125;207;255m│\x1b[0m   \x1b[38;2;166;227;161m▲▲▲▲▲▲▲\x1b[0m  \x1b[38;2;137;220;235m▒▒▒▒▒▒▒\x1b[0m           \x1b[38;2;125;207;255m│\x1b[0m")
-		lines = append(lines, "\x1b[38;2;125;207;255m│\x1b[0m  \x1b[38;2;115;218;202m█████████████████████████\x1b[0m    \x1b[38;2;125;207;255m│\x1b[0m")
-		lines = append(lines, "\x1b[38;2;125;207;255m└───────────────────────────────┘\x1b[0m")
-		lines = append(lines, "\x1b[38;2;108;112;134m  터미널 그래픽 미리보기 준비 완료\x1b[0m")
+		lines = append(lines, fmt.Sprintf("🖼️  이미지 파일 : %s", entry.Name))
+		lines = append(lines, fmt.Sprintf("📏 파일 용량   : %s (%s)", humanize.Bytes(uint64(entry.Size)), humanize.Comma(entry.Size)+" B"))
+		lines = append(lines, fmt.Sprintf("⏱️ 수정 시각   : %s (%s)", entry.ModTime.Format("2006-01-02 15:04:05"), RelativeTimeString(entry.ModTime)))
+		lines = append(lines, ""+strings.Repeat("─", maxWidth)+"")
+		lines = append(lines, "┌───────────────────────────────┐")
+		lines = append(lines, "│      ▲                        │")
+		lines = append(lines, "│     ▲▲▲       ●              │")
+		lines = append(lines, "│    ▲▲▲▲▲    ●●●             │")
+		lines = append(lines, "│   ▲▲▲▲▲▲▲  ▒▒▒▒▒▒▒           │")
+		lines = append(lines, "│  █████████████████████████    │")
+		lines = append(lines, "└───────────────────────────────┘")
+		lines = append(lines, "  터미널 그래픽 미리보기 준비 완료")
 		return strings.Join(lines, "\n")
 	}
 
@@ -117,14 +117,14 @@ func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 		if ext == "" || !BinaryExtensions[ext] {
 			extLabel = "실행형 바이너리 파일"
 		}
-		lines = append(lines, fmt.Sprintf("\x1b[38;2;187;154;247m🏷️  이름 : %s\x1b[0m", entry.Name))
-		lines = append(lines, fmt.Sprintf("\x1b[38;2;125;207;255m📦 형식 : %s\x1b[0m", extLabel))
-		lines = append(lines, fmt.Sprintf("\x1b[38;2;166;227;161m📏 용량 : %s (%s)\x1b[0m", humanize.Bytes(uint64(entry.Size)), humanize.Comma(entry.Size)+" B"))
-		lines = append(lines, fmt.Sprintf("\x1b[38;2;108;112;134m⏱️ 수정 : %s (%s)\x1b[0m", entry.ModTime.Format("2006-01-02 15:04:05"), RelativeTimeString(entry.ModTime)))
-		lines = append(lines, fmt.Sprintf("\x1b[38;2;108;112;134m🔒 권한 : %s (%04o)\x1b[0m", entry.Mode.String(), entry.Mode.Perm()))
-		lines = append(lines, "\x1b[38;2;59;66;97m" + strings.Repeat("─", maxWidth) + "\x1b[0m")
-		lines = append(lines, "\x1b[38;2;115;218;202m💡 바이너리/미디어 파일입니다.\x1b[0m")
-		lines = append(lines, "\x1b[38;2;108;112;134m   F2: 상세 정보  │  p: 미리보기 토글\x1b[0m")
+		lines = append(lines, fmt.Sprintf("🏷️  이름 : %s", entry.Name))
+		lines = append(lines, fmt.Sprintf("📦 형식 : %s", extLabel))
+		lines = append(lines, fmt.Sprintf("📏 용량 : %s (%s)", humanize.Bytes(uint64(entry.Size)), humanize.Comma(entry.Size)+" B"))
+		lines = append(lines, fmt.Sprintf("⏱️ 수정 : %s (%s)", entry.ModTime.Format("2006-01-02 15:04:05"), RelativeTimeString(entry.ModTime)))
+		lines = append(lines, fmt.Sprintf("🔒 권한 : %s (%04o)", entry.Mode.String(), entry.Mode.Perm()))
+		lines = append(lines, "" + strings.Repeat("─", maxWidth) + "")
+		lines = append(lines, "💡 바이너리/미디어 파일입니다.")
+		lines = append(lines, "   F2: 상세 정보  │  p: 미리보기 토글")
 		return strings.Join(lines, "\n")
 	}
 
@@ -210,8 +210,8 @@ func isImageExt(ext string) bool {
 
 func previewArchive(path string, maxLines int, maxWidth int) []string {
 	var lines []string
-	lines = append(lines, "\x1b[38;2;255;199;119m📦 압축 파일 내용 미리보기\x1b[0m")
-	lines = append(lines, "\x1b[38;2;59;66;97m"+strings.Repeat("─", maxWidth)+"\x1b[0m")
+	lines = append(lines, "📦 압축 파일 내용 미리보기")
+	lines = append(lines, ""+strings.Repeat("─", maxWidth)+"")
 
 	lower := strings.ToLower(path)
 	var cmd *exec.Cmd
@@ -240,7 +240,7 @@ func previewArchive(path string, maxLines int, maxWidth int) []string {
 					continue
 				}
 				if count >= maxLines-4 {
-					lines = append(lines, "\x1b[38;2;86;95;137m... (추가 항목 생략) ...\x1b[0m")
+					lines = append(lines, "... (추가 항목 생략) ...")
 					break
 				}
 				lines = append(lines, runewidth.Truncate(trimmed, maxWidth-2, "…"))
@@ -248,7 +248,7 @@ func previewArchive(path string, maxLines int, maxWidth int) []string {
 			}
 		}
 	}
-	lines = append(lines, "\x1b[38;2;59;66;97m"+strings.Repeat("─", maxWidth)+"\x1b[0m")
-	lines = append(lines, "\x1b[38;2;125;207;255m💡 X 키: 현재 폴더에 즉시 압축 해제\x1b[0m")
+	lines = append(lines, ""+strings.Repeat("─", maxWidth)+"")
+	lines = append(lines, "💡 X 키: 현재 폴더에 즉시 압축 해제")
 	return lines
 }

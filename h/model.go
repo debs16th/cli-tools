@@ -33,8 +33,7 @@ const (
 type Model struct {
 	CurrentDir          string
 	Entries             []FileEntry
-	ParentEntries       []FileEntry
-	Cursor              int
+		Cursor              int
 	ScrollOffset        int
 	Marked              map[string]bool
 	Width               int
@@ -61,6 +60,8 @@ type Model struct {
 	StatusExpiry        time.Time
 	CwdFile             string
 	Theme               Theme
+	gitCache            map[string]string
+	gitCacheDir         string
 }
 
 func InitialModel(cwdFile string) Model {
@@ -102,7 +103,11 @@ func InitialModel(cwdFile string) Model {
 
 func (m *Model) ReloadDirectory() {
 	m.DiskFree = GetDiskFreeSpace(m.CurrentDir)
-	entries, err := ReadDirEntries(m.CurrentDir, m.ShowHidden, m.SortKey, m.SortAsc)
+	if m.CurrentDir != m.gitCacheDir {
+		m.gitCache = GetGitStatusMap(m.CurrentDir)
+		m.gitCacheDir = m.CurrentDir
+	}
+	entries, err := ReadDirEntries(m.CurrentDir, m.ShowHidden, m.SortKey, m.SortAsc, m.gitCache)
 	if err != nil {
 		m.StatusMessage = fmt.Sprintf("❌ 디렉터리 읽기 오류: %v", err)
 		m.StatusExpiry = time.Now().Add(3 * time.Second)
@@ -142,12 +147,6 @@ func (m *Model) ReloadDirectory() {
 		m.Cursor = len(m.Entries) - 1
 	}
 
-	// Load parent directory for Miller column
-	if parent != m.CurrentDir {
-		m.ParentEntries, _ = ReadDirEntries(parent, false, "name", true)
-	} else {
-		m.ParentEntries = nil
-	}
 
 	m.AdjustScroll()
 	m.UpdatePreview()
@@ -218,6 +217,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		// Modal handling
 		if m.ActiveModal != ModalNone {
+			if m.ActiveModal == ModalMkdir || m.ActiveModal == ModalRename || m.ActiveModal == ModalArchiveExtract {
+				if msg.String() == "esc" {
+					m.ActiveModal = ModalNone
+					return m, nil
+				} else if msg.String() == "enter" {
+					return m.handleModalSubmit()
+				}
+				var cmd tea.Cmd
+				m.ModalInput, cmd = m.ModalInput.Update(msg)
+				return m, cmd
+			}
+
 			switch msg.String() {
 			case "esc", "q":
 				m.ActiveModal = ModalNone
@@ -293,11 +304,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						return m, nil
 					}
 				}
-			}
-
-			if m.ActiveModal == ModalMkdir || m.ActiveModal == ModalRename || m.ActiveModal == ModalArchiveExtract {
-				m.ModalInput, cmd = m.ModalInput.Update(msg)
-				return m, cmd
 			}
 			return m, nil
 		}
@@ -450,7 +456,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, textinput.Blink
 			}
 
-		case "h", "~":
+		case "~":
 			home, err := os.UserHomeDir()
 			if err == nil && m.CurrentDir != home {
 				m.CurrentDir = home
@@ -461,7 +467,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.StatusExpiry = time.Now().Add(2 * time.Second)
 			}
 
-		case "backspace", "left":
+		case "backspace", "left", "h":
 			parent := filepath.Dir(m.CurrentDir)
 			if parent != m.CurrentDir {
 				oldName := filepath.Base(m.CurrentDir)
@@ -526,13 +532,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "t":
 			// Open tmux session manager
-			tScript := "/home/justin/works/cli-tools/t/tmux-session-picker.py"
-			if _, err := os.Stat(tScript); err == nil {
-				c := exec.Command("python3", tScript)
+			if tPath, err := exec.LookPath("t"); err == nil {
+				c := exec.Command(tPath)
 				return m, tea.ExecProcess(c, func(err error) tea.Msg {
 					return nil
 				})
 			}
+			// Fallback: look relative to this binary
+			if exePath, err := os.Executable(); err == nil {
+				tScript := filepath.Join(filepath.Dir(exePath), "..", "lib", "cli-tools", "t", "tmux-session-picker.py")
+				if _, err := os.Stat(tScript); err == nil {
+					c := exec.Command("python3", tScript)
+					return m, tea.ExecProcess(c, func(err error) tea.Msg {
+						return nil
+					})
+				}
+			}
+			m.StatusMessage = "⚠️ tmux 매니저 (t)를 찾을 수 없습니다. PATH에 추가하세요."
+			m.StatusExpiry = time.Now().Add(3 * time.Second)
 
 		case "f1", "?":
 			m.ActiveModal = ModalHelp
@@ -717,7 +734,12 @@ func (m Model) handleModalSubmit() (tea.Model, tea.Cmd) {
 
 func (m Model) SaveExitDir() {
 	// Write to global fallback
-	_ = os.WriteFile("/tmp/.h_last_dir", []byte(m.CurrentDir), 0644)
+	tmpDir := os.TempDir()
+	uid := os.Getenv("USER")
+	if uid == "" {
+		uid = "default"
+	}
+	_ = os.WriteFile(filepath.Join(tmpDir, fmt.Sprintf(".h_last_dir_%s", uid)), []byte(m.CurrentDir), 0600)
 
 	// Write to session specific cwd-file
 	if m.CwdFile != "" {
