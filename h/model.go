@@ -64,10 +64,26 @@ type Model struct {
 	gitCacheDir         string
 }
 
-func InitialModel(cwdFile string) Model {
-	cwd, err := os.Getwd()
-	if err != nil {
-		cwd = os.Getenv("HOME")
+func InitialModel(startDir, cwdFile string) Model {
+	cwd := ""
+	if startDir != "" {
+		if strings.HasPrefix(startDir, "~") {
+			if home, err := os.UserHomeDir(); err == nil {
+				startDir = filepath.Join(home, strings.TrimPrefix(startDir, "~"))
+			}
+		}
+		if abs, err := filepath.Abs(startDir); err == nil {
+			if st, err := os.Stat(abs); err == nil && st.IsDir() {
+				cwd = abs
+			}
+		}
+	}
+	if cwd == "" {
+		var err error
+		cwd, err = os.Getwd()
+		if err != nil {
+			cwd = os.Getenv("HOME")
+		}
 	}
 
 	ti := textinput.New()
@@ -748,8 +764,11 @@ func (m Model) SaveExitDir() {
 }
 
 func (m Model) View() string {
+	if m.Width == 0 || m.Height == 0 {
+		return ""
+	}
 	if m.Width < 40 || m.Height < 10 {
-		return "화면 크기가 너무 작습니다."
+		return "화면 크기가 너무 작습니다. (최소 40×10)"
 	}
 
 	// 1. Top Header Bar

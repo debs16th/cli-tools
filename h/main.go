@@ -17,7 +17,12 @@ func main() {
 		*cwdFile = os.Getenv("H_CWD_FILE")
 	}
 
-	model := InitialModel(*cwdFile)
+	startDir := ""
+	if flag.NArg() > 0 {
+		startDir = flag.Arg(0)
+	}
+
+	model := InitialModel(startDir, *cwdFile)
 	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
 
 	if _, err := p.Run(); err != nil {
