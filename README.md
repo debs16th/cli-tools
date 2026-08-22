@@ -99,8 +99,14 @@ A futuristic terminal workspace manager for tmux featuring an AI telemetry HUD d
 
 ## 🚀 Installation & Shell Integration
 
-### 1. Build and Link
-Run the installer to build the Go native binary and link `h` and `t` to `~/.local/bin/`:
+### 1. One-Line Install
+Clones the repo to `~/.local/share/cli-tools`, builds the Go native binary, and links `h` and `t` to `~/.local/bin/`:
+
+```bash
+git clone https://github.com/debs16th/cli-tools.git ~/.local/share/cli-tools && bash ~/.local/share/cli-tools/install.sh
+```
+
+Already have the repo cloned somewhere else? Just run the installer from inside it instead:
 
 ```bash
 ./install.sh
@@ -131,6 +137,15 @@ function h() {
     fi
 }
 ```
+
+### 3. One-Line Uninstall
+Removes the `h` and `t` symlinks from `~/.local/bin/` and deletes the cloned repo at `~/.local/share/cli-tools`:
+
+```bash
+rm -f ~/.local/bin/h ~/.local/bin/t && rm -rf ~/.local/share/cli-tools
+```
+
+> Cloned the repo somewhere else? Swap the last path for wherever you cloned it (e.g. `rm -rf ./cli-tools`). This does not remove your config files under `~/.config/h/` — delete that too if you want a full clean sweep.
 
 ---
 
