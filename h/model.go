@@ -815,7 +815,7 @@ func (m Model) View() string {
 	}
 
 	var mainView string
-	isWide := m.Width >= 56 && m.ShowPreview
+	isWide := m.Width >= 90 && m.ShowPreview
 
 	if isWide {
 		fileListW := int(float64(m.Width) * 0.46)
@@ -898,7 +898,7 @@ func (m Model) View() string {
 func (m Model) renderFileList(width int, listHeight int, scrollOffset int) string {
 	colTimeW := 10
 	colSizeW := 9
-	colNameW := width - colTimeW - colSizeW - 6
+	colNameW := width - colTimeW - colSizeW - 8
 	if colNameW < 12 {
 		colNameW = 12
 	}
@@ -1007,7 +1007,8 @@ func (m Model) renderFileList(width int, listHeight int, scrollOffset int) strin
 			sizeStyled := m.Theme.DimText.Render(runewidth.FillLeft(sizeStr, colSizeW))
 			timeStyled := m.Theme.DimText.Render(runewidth.FillRight(timeStr, colTimeW))
 
-			rowStyled = fmt.Sprintf("  %s %s %s %s %s %s", gitBadge, nameStyled, sep, sizeStyled, sep, timeStyled)
+			rawLine := fmt.Sprintf("  %s %s %s %s %s %s", gitBadge, nameStyled, sep, sizeStyled, sep, timeStyled)
+			rowStyled = runewidth.FillRight(rawLine, width)
 		}
 		rows = append(rows, rowStyled)
 	}
