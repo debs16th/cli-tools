@@ -64,7 +64,7 @@ func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 		badgeDir := fmt.Sprintf("📁 디렉터리: %d개", dirCount)
 		badgeFile := fmt.Sprintf("📄 파일: %d개", fileCount)
 		lines = append(lines, fmt.Sprintf("%s   %s", badgeDir, badgeFile))
-		lines = append(lines, "" + strings.Repeat("─", maxWidth) + "")
+		lines = append(lines, ""+strings.Repeat("─", maxWidth)+"")
 
 		limit := maxLines - 3
 		if limit > len(subEntries) {
@@ -122,7 +122,7 @@ func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 		lines = append(lines, fmt.Sprintf("📏 용량 : %s (%s)", humanize.Bytes(uint64(entry.Size)), humanize.Comma(entry.Size)+" B"))
 		lines = append(lines, fmt.Sprintf("⏱️ 수정 : %s (%s)", entry.ModTime.Format("2006-01-02 15:04:05"), RelativeTimeString(entry.ModTime)))
 		lines = append(lines, fmt.Sprintf("🔒 권한 : %s (%04o)", entry.Mode.String(), entry.Mode.Perm()))
-		lines = append(lines, "" + strings.Repeat("─", maxWidth) + "")
+		lines = append(lines, ""+strings.Repeat("─", maxWidth)+"")
 		lines = append(lines, "💡 바이너리/미디어 파일입니다.")
 		lines = append(lines, "   F2: 상세 정보  │  p: 미리보기 토글")
 		return strings.Join(lines, "\n")

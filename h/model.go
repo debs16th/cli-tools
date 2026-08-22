@@ -33,7 +33,7 @@ const (
 type Model struct {
 	CurrentDir          string
 	Entries             []FileEntry
-		Cursor              int
+	Cursor              int
 	ScrollOffset        int
 	Marked              map[string]bool
 	Width               int
@@ -146,12 +146,12 @@ func (m *Model) ReloadDirectory() {
 	parent := filepath.Dir(m.CurrentDir)
 	if parent != m.CurrentDir {
 		parentEntry := FileEntry{
-			Name:   "..",
-			Path:   parent,
-			IsDir:  true,
-			Ext:    "",
-			Icon:   "📁 ",
-			Mode:   0755,
+			Name:  "..",
+			Path:  parent,
+			IsDir: true,
+			Ext:   "",
+			Icon:  "📁 ",
+			Mode:  0755,
 		}
 		filtered = append([]FileEntry{parentEntry}, filtered...)
 	}
@@ -162,7 +162,6 @@ func (m *Model) ReloadDirectory() {
 	} else if m.Cursor >= len(m.Entries) {
 		m.Cursor = len(m.Entries) - 1
 	}
-
 
 	m.AdjustScroll()
 	m.UpdatePreview()

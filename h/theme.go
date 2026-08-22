@@ -7,30 +7,30 @@ import (
 )
 
 type Theme struct {
-	Name            string
-	HeaderBar       lipgloss.Style
-	Breadcrumb      lipgloss.Style
-	DiskUsage       lipgloss.Style
-	ColumnHeader    lipgloss.Style
-	ColumnBorder    lipgloss.Style
-	CursorRow       lipgloss.Style
-	MarkedRow       lipgloss.Style
-	NormalRow       lipgloss.Style
-	DirText         lipgloss.Style
-	ExecText        lipgloss.Style
-	DocText         lipgloss.Style
-	DimText         lipgloss.Style
-	PreviewBox      lipgloss.Style
-	PreviewHeader   lipgloss.Style
-	StatusBar       lipgloss.Style
-	FKeyNum         lipgloss.Style
-	FKeyLabel       lipgloss.Style
-	ModalBox        lipgloss.Style
-	DangerModalBox  lipgloss.Style
-	GitModified     lipgloss.Style
-	GitUntracked    lipgloss.Style
-	GitAdded        lipgloss.Style
-	GitDeleted      lipgloss.Style
+	Name           string
+	HeaderBar      lipgloss.Style
+	Breadcrumb     lipgloss.Style
+	DiskUsage      lipgloss.Style
+	ColumnHeader   lipgloss.Style
+	ColumnBorder   lipgloss.Style
+	CursorRow      lipgloss.Style
+	MarkedRow      lipgloss.Style
+	NormalRow      lipgloss.Style
+	DirText        lipgloss.Style
+	ExecText       lipgloss.Style
+	DocText        lipgloss.Style
+	DimText        lipgloss.Style
+	PreviewBox     lipgloss.Style
+	PreviewHeader  lipgloss.Style
+	StatusBar      lipgloss.Style
+	FKeyNum        lipgloss.Style
+	FKeyLabel      lipgloss.Style
+	ModalBox       lipgloss.Style
+	DangerModalBox lipgloss.Style
+	GitModified    lipgloss.Style
+	GitUntracked   lipgloss.Style
+	GitAdded       lipgloss.Style
+	GitDeleted     lipgloss.Style
 }
 
 func GetThemeList() []string {
