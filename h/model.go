@@ -749,13 +749,14 @@ func (m Model) handleModalSubmit() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) SaveExitDir() {
-	// Write to global fallback
+	// Write to user-specific fallback
 	tmpDir := os.TempDir()
 	uid := os.Getenv("USER")
 	if uid == "" {
 		uid = "default"
 	}
 	_ = os.WriteFile(filepath.Join(tmpDir, fmt.Sprintf(".h_last_dir_%s", uid)), []byte(m.CurrentDir), 0600)
+	_ = os.WriteFile(filepath.Join(tmpDir, ".h_last_dir"), []byte(m.CurrentDir), 0644)
 
 	// Write to session specific cwd-file
 	if m.CwdFile != "" {

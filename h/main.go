@@ -25,8 +25,13 @@ func main() {
 	model := InitialModel(startDir, *cwdFile)
 	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
 
-	if _, err := p.Run(); err != nil {
+	finalModel, err := p.Run()
+	if err != nil {
 		fmt.Printf("h 실행 오류: %v\n", err)
 		os.Exit(1)
+	}
+
+	if fm, ok := finalModel.(Model); ok {
+		fm.SaveExitDir()
 	}
 }
