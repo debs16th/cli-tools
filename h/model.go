@@ -1033,7 +1033,17 @@ func (m Model) handleModalSubmit() (tea.Model, tea.Cmd) {
 			if shell == "" {
 				shell = "/bin/bash"
 			}
-			c := exec.Command(shell, "-c", cmdStr)
+			// tea.ExecProcess hands the terminal to the child and h
+			// redraws the instant it exits — a fast command (ls, git
+			// status, ...) would flash its output and vanish before
+			// it could be read. Pause on a plain `read` (portable
+			// across bash/zsh/sh, unlike bash-only `read -p`) so the
+			// output stays on screen until the user acknowledges it.
+			// An interactive program (vim, htop, ...) still runs
+			// fully interactively — the pause only kicks in after it
+			// exits on its own.
+			wrapped := cmdStr + "; echo; echo '[Enter를 누르면 h로 돌아갑니다 / press Enter to return to h]'; read _h_ret"
+			c := exec.Command(shell, "-c", wrapped)
 			c.Dir = m.CurrentDir
 			return m, tea.ExecProcess(c, func(err error) tea.Msg {
 				return nil
