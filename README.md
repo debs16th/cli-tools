@@ -29,7 +29,7 @@ A blazing-fast terminal file manager written in Go with 24-bit TrueColor syntax 
 - **🗑️ Safe Trash & Permanent Delete (`F8` / `x` / `Del`)**: Dual-mode deletion modal. Press `t` to toggle between Safe Trash (moves to `~/.local/share/Trash` via `trash-put` or fallback) and permanent deletion (`rm -rf`).
 - **🖼️ Image & Media Cards**: Automatic terminal preview card showing image dimensions, color space, and file metadata without rendering garbled text.
 - **🛡️ Binary Dump Guard**: Automatically filters raw binary executables/data from dumping into terminal stream.
-- **🤖 AI Tool Launcher (`a` key)**: Instant 1-key launcher configured via `~/.config/h/ai_tools.json` (Claude Code, OpenAI Codex, Google Antigravity).
+- **🤖 AI Tool Launcher & Prompting (`a` key)**: Instant launcher configured via `~/.config/h/ai_tools.json` (Claude Code, OpenAI Codex, Google Antigravity). Supports typing an initial prompt/task directly in the modal, automatic target file/marked files context injection, and fast tool switching (`Tab` / `1-9`).
 - **🔎 Recursive Find & Grep (`f` / `F` keys)**: Shells out to `find`/`grep -rn` to search filenames or file contents under the current directory; select a result to jump straight to it.
 - **📊 On-Demand Disk Usage (`u` key)**: `du -d 1`-style breakdown of the current directory's immediate children, sorted largest-first with a mini bar chart — computed only when opened, not on every listing.
 - **🕘 Shell History Browser (`H` key)**: Reads `~/.bash_history` / `~/.zsh_history`, with live filtering and instant re-run of the selected command in the current directory.
@@ -50,7 +50,7 @@ A blazing-fast terminal file manager written in Go with 24-bit TrueColor syntax 
 | `/` | Fuzzy Search | Real-time filter query across directory contents |
 | `p` / `P` | Preview Toggle | Show / hide live syntax highlighting preview pane |
 | `.` | Dotfiles Toggle | Show / hide hidden files and folders |
-| `a` / `A` | AI Tool Launcher | Open AI assistant modal (Claude / Codex / AGY) |
+| `a` / `A` | AI Launcher & Prompt | Open AI assistant modal to select tool & enter prompt with context |
 | `t` | tmux Switcher | Launch `t` tmux manager directly from `h` |
 | `f` | Find (recursive) | Search filenames under the current directory, jump to a result |
 | `F` | Grep (recursive) | Search file contents under the current directory (`grep -rn`), jump to a match |

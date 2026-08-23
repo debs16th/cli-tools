@@ -298,6 +298,41 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			}
 
+			// AI 도구 실행기: 프롬프트 입력 + Tab/방향키로 도구 전환
+			if m.ActiveModal == ModalAI {
+				switch msg.String() {
+				case "esc":
+					m.ActiveModal = ModalNone
+					return m, nil
+				case "enter":
+					return m.handleModalSubmit()
+				case "tab", "down", "ctrl+n":
+					if len(m.AITools) > 0 {
+						m.SelectedAIIdx = (m.SelectedAIIdx + 1) % len(m.AITools)
+					}
+					return m, nil
+				case "shift+tab", "up", "ctrl+p":
+					if len(m.AITools) > 0 {
+						m.SelectedAIIdx = (m.SelectedAIIdx - 1 + len(m.AITools)) % len(m.AITools)
+					}
+					return m, nil
+				default:
+					if m.ModalInput.Value() == "" && len(msg.String()) == 1 {
+						ch := msg.String()[0]
+						if ch >= '1' && ch <= '9' {
+							idx := int(ch - '1')
+							if idx < len(m.AITools) {
+								m.SelectedAIIdx = idx
+								return m, nil
+							}
+						}
+					}
+					var cmd tea.Cmd
+					m.ModalInput, cmd = m.ModalInput.Update(msg)
+					return m, cmd
+				}
+			}
+
 			// 히스토리: 입력창은 필터, ↑/↓는 목록 이동
 			if m.ActiveModal == ModalHistory {
 				switch msg.String() {
@@ -397,10 +432,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "enter":
 				return m.handleModalSubmit()
 			case "up", "k":
-				if m.ActiveModal == ModalAI {
-					m.SelectedAIIdx = (m.SelectedAIIdx - 1 + len(m.AITools)) % len(m.AITools)
-					return m, nil
-				}
 				if m.ActiveModal == ModalBookmarks && len(m.Bookmarks) > 0 {
 					m.SelectedBookmarkIdx = (m.SelectedBookmarkIdx - 1 + len(m.Bookmarks)) % len(m.Bookmarks)
 					return m, nil
@@ -411,10 +442,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 			case "down", "j":
-				if m.ActiveModal == ModalAI {
-					m.SelectedAIIdx = (m.SelectedAIIdx + 1) % len(m.AITools)
-					return m, nil
-				}
 				if m.ActiveModal == ModalBookmarks && len(m.Bookmarks) > 0 {
 					m.SelectedBookmarkIdx = (m.SelectedBookmarkIdx + 1) % len(m.Bookmarks)
 					return m, nil
@@ -688,8 +715,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, textinput.Blink
 
 		case "a", "A":
+			m.AITools = LoadAITools()
 			m.ActiveModal = ModalAI
 			m.SelectedAIIdx = 0
+			m.ModalInput.Reset()
+			m.ModalInput.Placeholder = "프롬프트 입력 (비워두면 대화형 세션 시작)..."
+			m.ModalInput.Width = 50
+			m.ModalInput.Focus()
+			return m, textinput.Blink
 
 		case "t":
 			// Open tmux session manager
@@ -983,13 +1016,48 @@ func (m Model) handleModalSubmit() (tea.Model, tea.Cmd) {
 		m.ReloadDirectory()
 
 	case ModalAI:
+		if len(m.AITools) == 0 || m.SelectedAIIdx >= len(m.AITools) {
+			m.ActiveModal = ModalNone
+			return m, nil
+		}
 		tool := m.AITools[m.SelectedAIIdx]
+		prompt := strings.TrimSpace(m.ModalInput.Value())
 		m.ActiveModal = ModalNone
+
+		// Gather target files / context
+		var targetFiles []string
+		for p := range m.Marked {
+			rel, err := filepath.Rel(m.CurrentDir, p)
+			if err != nil {
+				rel = filepath.Base(p)
+			}
+			targetFiles = append(targetFiles, rel)
+		}
+		if len(targetFiles) == 0 && len(m.Entries) > 0 && m.Cursor < len(m.Entries) && m.Entries[m.Cursor].Name != ".." {
+			targetFiles = append(targetFiles, m.Entries[m.Cursor].Name)
+		}
+
+		targetStr := strings.Join(targetFiles, " ")
+		cmdStr := tool.Command
+
+		// Placeholder support ({prompt}, {file}, {dir}) or auto-append
+		if strings.Contains(cmdStr, "{prompt}") || strings.Contains(cmdStr, "{file}") || strings.Contains(cmdStr, "{dir}") {
+			cmdStr = strings.ReplaceAll(cmdStr, "{prompt}", prompt)
+			cmdStr = strings.ReplaceAll(cmdStr, "{file}", targetStr)
+			cmdStr = strings.ReplaceAll(cmdStr, "{dir}", m.CurrentDir)
+		} else if prompt != "" {
+			escapedPrompt := strings.ReplaceAll(prompt, "'", "'\\''")
+			if targetStr != "" {
+				escapedPrompt = fmt.Sprintf("[%s] %s", targetStr, escapedPrompt)
+			}
+			cmdStr = fmt.Sprintf("%s '%s'", tool.Command, escapedPrompt)
+		}
+
 		shell := os.Getenv("SHELL")
 		if shell == "" {
 			shell = "/bin/bash"
 		}
-		c := exec.Command(shell, "-c", tool.Command)
+		c := exec.Command(shell, "-c", cmdStr)
 		c.Dir = m.CurrentDir
 		return m, tea.ExecProcess(c, func(err error) tea.Msg {
 			return nil
@@ -1571,17 +1639,39 @@ Git 상태   : %s
 
 	case ModalAI:
 		var rows []string
-		rows = append(rows, "🤖 AI 도구 실행기\n")
+		rows = append(rows, "🤖 AI 어시스턴트 실행 & 프롬프트 전달\n")
+
+		// Tool list
 		for i, tool := range m.AITools {
-			cursor := "  "
+			shortcut := fmt.Sprintf("[%d] ", i+1)
+			line := fmt.Sprintf("%s%s %s - %s", shortcut, tool.Icon, tool.Name, tool.Desc)
 			if i == m.SelectedAIIdx {
-				cursor = "> "
-				rows = append(rows, m.Theme.CursorRow.Render(fmt.Sprintf("%s%s %s - %s", cursor, tool.Icon, tool.Name, tool.Desc)))
+				rows = append(rows, m.Theme.CursorRow.Render("❯ "+line))
 			} else {
-				rows = append(rows, m.Theme.NormalRow.Render(fmt.Sprintf("%s%s %s - %s", cursor, tool.Icon, tool.Name, tool.Desc)))
+				rows = append(rows, m.Theme.NormalRow.Render("  "+line))
 			}
 		}
-		rows = append(rows, "\n[ Enter: 실행 ]    [ Esc: 닫기 ]")
+
+		// Target context information
+		var targetInfo string
+		if len(m.Marked) > 0 {
+			targetInfo = fmt.Sprintf("선택된 항목 %d개", len(m.Marked))
+		} else if len(m.Entries) > 0 && m.Cursor < len(m.Entries) && m.Entries[m.Cursor].Name != ".." {
+			targetInfo = fmt.Sprintf("%s%s", m.Entries[m.Cursor].Icon, m.Entries[m.Cursor].Name)
+		} else {
+			targetInfo = fmt.Sprintf("📁 %s (현재 디렉터리)", filepath.Base(m.CurrentDir))
+		}
+		rows = append(rows, "")
+		rows = append(rows, m.Theme.DimText.Render(fmt.Sprintf("📌 대상 컨텍스트: %s", targetInfo)))
+		rows = append(rows, "")
+
+		// Prompt input box
+		rows = append(rows, "💬 전달할 초기 프롬프트 / 지시사항:")
+		rows = append(rows, m.ModalInput.View())
+		rows = append(rows, "")
+
+		// Action footer
+		rows = append(rows, m.Theme.DimText.Render("[ Enter: 실행 ]  [ Tab/↑↓: 도구 전환 ]  [ 1-9: 빠른 선택 ]  [ Esc: 취소 ]"))
 		return m.Theme.ModalBox.Render(strings.Join(rows, "\n"))
 
 	case ModalCopy:
