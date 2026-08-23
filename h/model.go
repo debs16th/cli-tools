@@ -28,6 +28,11 @@ const (
 	ModalBookmarks
 	ModalTheme
 	ModalArchiveExtract
+	ModalCopy
+	ModalHistory
+	ModalDiskUsage
+	ModalFind
+	ModalGrep
 )
 
 type Model struct {
@@ -62,6 +67,24 @@ type Model struct {
 	Theme               Theme
 	gitCache            map[string]string
 	gitCacheDir         string
+
+	// 쉘 명령어 히스토리 (H)
+	History            []string
+	SelectedHistoryIdx int
+
+	// 용량 보기 (u) — du -d 1 대체
+	DiskUsageEntries []DUEntry
+	DiskUsageLoading bool
+	DiskUsageErr     string
+	SelectedDUIdx    int
+
+	// 파일명 검색 (f) / 내용 검색 (F) — find, grep 대체
+	FindResults        []string
+	GrepResults        []GrepMatch
+	SearchResultsPhase bool
+	SearchLoading      bool
+	SearchErr          string
+	SelectedSearchIdx  int
 }
 
 func InitialModel(startDir, cwdFile string) Model {
@@ -229,10 +252,41 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.UpdatePreview()
 		return m, nil
 
+	case findResultMsg:
+		m.SearchLoading = false
+		if msg.err != nil {
+			m.SearchErr = msg.err.Error()
+		} else {
+			m.FindResults = msg.results
+			m.SearchResultsPhase = true
+			m.SelectedSearchIdx = 0
+		}
+		return m, nil
+
+	case grepResultMsg:
+		m.SearchLoading = false
+		if msg.err != nil {
+			m.SearchErr = msg.err.Error()
+		} else {
+			m.GrepResults = msg.results
+			m.SearchResultsPhase = true
+			m.SelectedSearchIdx = 0
+		}
+		return m, nil
+
+	case duResultMsg:
+		m.DiskUsageLoading = false
+		if msg.err != nil {
+			m.DiskUsageErr = msg.err.Error()
+		} else {
+			m.DiskUsageEntries = msg.entries
+		}
+		return m, nil
+
 	case tea.KeyMsg:
 		// Modal handling
 		if m.ActiveModal != ModalNone {
-			if m.ActiveModal == ModalMkdir || m.ActiveModal == ModalRename || m.ActiveModal == ModalArchiveExtract {
+			if m.ActiveModal == ModalMkdir || m.ActiveModal == ModalRename || m.ActiveModal == ModalArchiveExtract || m.ActiveModal == ModalCopy {
 				if msg.String() == "esc" {
 					m.ActiveModal = ModalNone
 					return m, nil
@@ -242,6 +296,98 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				var cmd tea.Cmd
 				m.ModalInput, cmd = m.ModalInput.Update(msg)
 				return m, cmd
+			}
+
+			// 히스토리: 입력창은 필터, ↑/↓는 목록 이동
+			if m.ActiveModal == ModalHistory {
+				switch msg.String() {
+				case "esc":
+					m.ActiveModal = ModalNone
+					return m, nil
+				case "enter":
+					return m.handleModalSubmit()
+				case "up", "ctrl+p":
+					if m.SelectedHistoryIdx > 0 {
+						m.SelectedHistoryIdx--
+					}
+					return m, nil
+				case "down", "ctrl+n":
+					if m.SelectedHistoryIdx < len(m.filteredHistory())-1 {
+						m.SelectedHistoryIdx++
+					}
+					return m, nil
+				default:
+					var cmd tea.Cmd
+					m.ModalInput, cmd = m.ModalInput.Update(msg)
+					m.SelectedHistoryIdx = 0
+					return m, cmd
+				}
+			}
+
+			// 용량 보기: ↑/↓ 이동, Enter로 하위 폴더 진입
+			if m.ActiveModal == ModalDiskUsage {
+				switch msg.String() {
+				case "esc", "q":
+					m.ActiveModal = ModalNone
+					return m, nil
+				case "up":
+					if m.SelectedDUIdx > 0 {
+						m.SelectedDUIdx--
+					}
+					return m, nil
+				case "down":
+					if m.SelectedDUIdx < len(m.DiskUsageEntries)-1 {
+						m.SelectedDUIdx++
+					}
+					return m, nil
+				case "enter":
+					return m.handleModalSubmit()
+				}
+				return m, nil
+			}
+
+			// 파일명 검색(f) / 내용 검색(F): 첫 Enter로 검색 실행, 이후 ↑/↓로 결과 이동
+			if m.ActiveModal == ModalFind || m.ActiveModal == ModalGrep {
+				switch msg.String() {
+				case "esc":
+					m.ActiveModal = ModalNone
+					return m, nil
+				case "enter":
+					if !m.SearchResultsPhase {
+						query := strings.TrimSpace(m.ModalInput.Value())
+						if query == "" {
+							return m, nil
+						}
+						m.SearchLoading = true
+						m.SearchErr = ""
+						if m.ActiveModal == ModalFind {
+							return m, runFindCmd(m.CurrentDir, query)
+						}
+						return m, runGrepCmd(m.CurrentDir, query)
+					}
+					return m.handleModalSubmit()
+				case "up":
+					if m.SearchResultsPhase && m.SelectedSearchIdx > 0 {
+						m.SelectedSearchIdx--
+					}
+					return m, nil
+				case "down":
+					max := len(m.FindResults)
+					if m.ActiveModal == ModalGrep {
+						max = len(m.GrepResults)
+					}
+					if m.SearchResultsPhase && m.SelectedSearchIdx < max-1 {
+						m.SelectedSearchIdx++
+					}
+					return m, nil
+				default:
+					if m.SearchResultsPhase {
+						return m, nil
+					}
+					var cmd tea.Cmd
+					m.ModalInput, cmd = m.ModalInput.Update(msg)
+					return m, cmd
+				}
 			}
 
 			switch msg.String() {
@@ -574,6 +720,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.ActiveModal = ModalInfo
 			}
 
+		case "f3", "v":
+			if len(m.Entries) > 0 && !m.Entries[m.Cursor].IsDir {
+				entry := m.Entries[m.Cursor]
+				pager := os.Getenv("PAGER")
+				if pager == "" {
+					pager = "less"
+				}
+				c := exec.Command(pager, entry.Path)
+				return m, tea.ExecProcess(c, func(err error) tea.Msg {
+					return nil
+				})
+			}
+
 		case "f4", "e":
 			if len(m.Entries) > 0 && !m.Entries[m.Cursor].IsDir {
 				entry := m.Entries[m.Cursor]
@@ -590,6 +749,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.ExecProcess(c, func(err error) tea.Msg {
 					return nil
 				})
+			}
+
+		case "f5", "c":
+			if len(m.Marked) > 0 || (len(m.Entries) > 0 && m.Entries[m.Cursor].Name != "..") {
+				m.ActiveModal = ModalCopy
+				m.ModalInput.SetValue(m.CurrentDir)
+				m.ModalInput.Focus()
+				return m, textinput.Blink
 			}
 
 		case "f7", "n":
@@ -624,10 +791,96 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.ReloadDirectory()
 			m.StatusMessage = fmt.Sprintf("정렬 기준: %s", m.SortKey)
 			m.StatusExpiry = time.Now().Add(2 * time.Second)
+
+		case "f":
+			m.ActiveModal = ModalFind
+			m.SearchResultsPhase = false
+			m.SearchLoading = false
+			m.SearchErr = ""
+			m.ModalInput.Reset()
+			m.ModalInput.Placeholder = "파일명 검색어 (예: *.go) 입력 후 Enter"
+			m.ModalInput.Focus()
+			return m, textinput.Blink
+
+		case "F":
+			m.ActiveModal = ModalGrep
+			m.SearchResultsPhase = false
+			m.SearchLoading = false
+			m.SearchErr = ""
+			m.ModalInput.Reset()
+			m.ModalInput.Placeholder = "파일 내용 검색어 입력 후 Enter (grep)"
+			m.ModalInput.Focus()
+			return m, textinput.Blink
+
+		case "u", "U":
+			m.ActiveModal = ModalDiskUsage
+			m.DiskUsageLoading = true
+			m.DiskUsageErr = ""
+			m.DiskUsageEntries = nil
+			m.SelectedDUIdx = 0
+			return m, runDiskUsageCmd(m.CurrentDir)
+
+		case "H":
+			m.ActiveModal = ModalHistory
+			m.History = LoadShellHistory(300)
+			m.SelectedHistoryIdx = 0
+			m.ModalInput.Reset()
+			m.ModalInput.Placeholder = "필터..."
+			m.ModalInput.Focus()
+			return m, textinput.Blink
 		}
 	}
 
 	return m, nil
+}
+
+// filteredHistory returns m.History filtered by the ModalInput text
+// (case-insensitive substring match); with no filter it returns it as-is.
+func (m Model) filteredHistory() []string {
+	q := strings.ToLower(strings.TrimSpace(m.ModalInput.Value()))
+	if q == "" {
+		return m.History
+	}
+	var out []string
+	for _, c := range m.History {
+		if strings.Contains(strings.ToLower(c), q) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// jumpToPath navigates the file list to p: cd's into it if it's a
+// directory, or cd's into its parent and places the cursor on it if
+// it's a file. Used by the find/grep/disk-usage result modals.
+func (m *Model) jumpToPath(p string) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		abs = p
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		return
+	}
+	if st.IsDir() {
+		m.CurrentDir = abs
+		m.Cursor = 0
+		m.FilterQuery = ""
+		m.ReloadDirectory()
+		return
+	}
+	m.CurrentDir = filepath.Dir(abs)
+	m.FilterQuery = ""
+	m.ReloadDirectory()
+	base := filepath.Base(abs)
+	for i, e := range m.Entries {
+		if e.Name == base {
+			m.Cursor = i
+			break
+		}
+	}
+	m.AdjustScroll()
+	m.UpdatePreview()
 }
 
 func (m Model) handleModalSubmit() (tea.Model, tea.Cmd) {
@@ -741,6 +994,73 @@ func (m Model) handleModalSubmit() (tea.Model, tea.Cmd) {
 		return m, tea.ExecProcess(c, func(err error) tea.Msg {
 			return nil
 		})
+
+	case ModalCopy:
+		dest := strings.TrimSpace(m.ModalInput.Value())
+		if dest != "" {
+			var targets []string
+			for p := range m.Marked {
+				targets = append(targets, p)
+			}
+			if len(targets) == 0 && len(m.Entries) > 0 && m.Entries[m.Cursor].Name != ".." {
+				targets = append(targets, m.Entries[m.Cursor].Path)
+			}
+			okCount, failCount := 0, 0
+			for _, src := range targets {
+				if err := CopyPath(src, dest); err != nil {
+					failCount++
+				} else {
+					okCount++
+				}
+			}
+			if failCount > 0 {
+				m.StatusMessage = fmt.Sprintf("⚠️ 복사 완료 %d개, 실패 %d개", okCount, failCount)
+			} else {
+				m.StatusMessage = fmt.Sprintf("✅ %d개 항목 복사 완료 → %s", okCount, dest)
+			}
+			m.StatusExpiry = time.Now().Add(3 * time.Second)
+			m.Marked = make(map[string]bool)
+			m.ReloadDirectory()
+		}
+		m.ActiveModal = ModalNone
+
+	case ModalHistory:
+		filtered := m.filteredHistory()
+		if len(filtered) > 0 && m.SelectedHistoryIdx < len(filtered) {
+			cmdStr := filtered[m.SelectedHistoryIdx]
+			m.ActiveModal = ModalNone
+			shell := os.Getenv("SHELL")
+			if shell == "" {
+				shell = "/bin/bash"
+			}
+			c := exec.Command(shell, "-c", cmdStr)
+			c.Dir = m.CurrentDir
+			return m, tea.ExecProcess(c, func(err error) tea.Msg {
+				return nil
+			})
+		}
+		m.ActiveModal = ModalNone
+
+	case ModalDiskUsage:
+		if len(m.DiskUsageEntries) > 0 && m.SelectedDUIdx < len(m.DiskUsageEntries) {
+			e := m.DiskUsageEntries[m.SelectedDUIdx]
+			if e.IsDir {
+				m.jumpToPath(e.Path)
+			}
+		}
+		m.ActiveModal = ModalNone
+
+	case ModalFind:
+		if len(m.FindResults) > 0 && m.SelectedSearchIdx < len(m.FindResults) {
+			m.jumpToPath(m.FindResults[m.SelectedSearchIdx])
+		}
+		m.ActiveModal = ModalNone
+
+	case ModalGrep:
+		if len(m.GrepResults) > 0 && m.SelectedSearchIdx < len(m.GrepResults) {
+			m.jumpToPath(m.GrepResults[m.SelectedSearchIdx].Path)
+		}
+		m.ActiveModal = ModalNone
 	}
 
 	m.ActiveModal = ModalNone
@@ -851,7 +1171,10 @@ func (m Model) View() string {
 		if m.StatusMessage != "" && time.Now().Before(m.StatusExpiry) {
 			statusLeft = " " + m.StatusMessage
 		} else {
-			statusLeft += " │ a:AI도구 │ t:tmux │ p:미리보기"
+			statusLeft += " │ a:AI │ t:tmux │ p:미리보기"
+			if m.Width >= 100 {
+				statusLeft += " │ f:찾기 F:grep u:용량 H:이력"
+			}
 		}
 	}
 
@@ -867,8 +1190,8 @@ func (m Model) View() string {
 		num   string
 		label string
 	}{
-		{"1", "도움"}, {"2", "정보"}, {"3", "보기"}, {"4", "편집"}, {"5", "복사"},
-		{"6", "이동"}, {"7", "새폴더"}, {"8", "삭제"}, {"9", "정렬"}, {"10", "종료"},
+		{"F1", "도움"}, {"F2", "정보"}, {"F3", "보기"}, {"F4", "편집"}, {"F5", "복사"},
+		{"F6", "이동"}, {"F7", "새폴더"}, {"F8", "삭제"}, {"F9", "정렬"}, {"F10", "종료"},
 	}
 	slotW := m.Width / len(fkeys)
 	if slotW < 4 {
@@ -1090,6 +1413,40 @@ func (m Model) renderPreviewPane(width int, height int) string {
 	return m.Theme.PreviewBox.Width(innerW).Height(innerHeight).Render(allContent)
 }
 
+// modalListRows returns how many result rows a scrollable modal
+// (history/find/grep/disk-usage) can show without the box growing
+// taller than the terminal and pushing its title/input off-screen.
+func (m Model) modalListRows() int {
+	rows := m.Height - 10
+	if rows < 5 {
+		rows = 5
+	}
+	return rows
+}
+
+// visibleWindow returns the [start, end) slice bounds into a list of
+// length total, sized to at most maxRows, that keeps `selected` inside
+// the window (centered when possible).
+func visibleWindow(total, selected, maxRows int) (int, int) {
+	if maxRows < 1 {
+		maxRows = 1
+	}
+	if total <= maxRows {
+		return 0, total
+	}
+	start := selected - maxRows/2
+	if start < 0 {
+		start = 0
+	}
+	if start+maxRows > total {
+		start = total - maxRows
+	}
+	if start < 0 {
+		start = 0
+	}
+	return start, start + maxRows
+}
+
 func (m Model) renderModal() string {
 	switch m.ActiveModal {
 	case ModalHelp:
@@ -1103,12 +1460,18 @@ Space           : 파일 다중 선택 (마킹)
 b               : ⭐ 디렉터리 북마크 (즐겨찾기)
 T               : 🎨 컬러 테마 팔레트 전환
 X               : 📦 압축 파일 즉시 해제
-/               : 실시간 퍼지 검색
+/               : 실시간 퍼지 검색 (현재 목록)
 p               : 실시간 미리보기 토글
 .               : 숨김 파일(Dotfiles) 토글
 a               : 🤖 AI 도구 (Claude / Codex / AGY)
 t               : 🪟 tmux 워크스페이스 전환
-F1 ~ F10        : 기능키 바 실행 (F8: 안전 삭제)
+f               : 🔎 파일명 재귀 검색 (find 대체)
+F               : 🔍 파일 내용 재귀 검색 (grep 대체)
+u               : 📊 용량 보기, 하위 항목 크기순 (du -d 1 대체)
+H               : 🕘 쉘 명령어 히스토리 조회 / 실행
+
+F1  도움  F2  정보   F3  보기(less)  F4  편집(vi)  F5  복사
+F6  이동/이름변경   F7  새폴더   F8  삭제   F9  정렬   F10  종료
 q, Esc          : 종료`
 		return m.Theme.ModalBox.Render(helpText)
 
@@ -1209,6 +1572,166 @@ Git 상태   : %s
 			}
 		}
 		rows = append(rows, "\n[ Enter: 실행 ]    [ Esc: 닫기 ]")
+		return m.Theme.ModalBox.Render(strings.Join(rows, "\n"))
+
+	case ModalCopy:
+		return m.Theme.ModalBox.Render("📋 파일 복사 (F5)\n\n대상 디렉터리:\n" + m.ModalInput.View() + "\n\n[ Enter: 복사 실행 ]    [ Esc: 취소 ]")
+
+	case ModalHistory:
+		maxLineW := m.Width - 16
+		if maxLineW < 24 {
+			maxLineW = 24
+		}
+		maxRows := m.modalListRows()
+		var rows []string
+		rows = append(rows, "🕘 쉘 명령어 히스토리\n")
+		rows = append(rows, "필터: "+m.ModalInput.View()+"\n")
+		filtered := m.filteredHistory()
+		if len(filtered) == 0 {
+			rows = append(rows, "(히스토리 없음 — ~/.bash_history, ~/.zsh_history 확인)")
+		}
+		start, end := visibleWindow(len(filtered), m.SelectedHistoryIdx, maxRows)
+		if start > 0 {
+			rows = append(rows, fmt.Sprintf("  ↑ 위로 %d개 더", start))
+		}
+		for i := start; i < end; i++ {
+			line := runewidth.Truncate(filtered[i], maxLineW, "…")
+			cursor := "  "
+			if i == m.SelectedHistoryIdx {
+				cursor = "> "
+				rows = append(rows, m.Theme.CursorRow.Render(cursor+line))
+			} else {
+				rows = append(rows, m.Theme.NormalRow.Render(cursor+line))
+			}
+		}
+		if end < len(filtered) {
+			rows = append(rows, fmt.Sprintf("  ↓ 아래로 %d개 더", len(filtered)-end))
+		}
+		rows = append(rows, "\n[ ↑/↓: 이동 ]  [ Enter: 현재 폴더에서 실행 ]  [ Esc: 닫기 ]")
+		return m.Theme.ModalBox.Render(strings.Join(rows, "\n"))
+
+	case ModalDiskUsage:
+		maxNameW := m.Width - 40
+		if maxNameW < 16 {
+			maxNameW = 16
+		}
+		var rows []string
+		rows = append(rows, fmt.Sprintf("📊 용량 보기 (du -d 1): %s\n", runewidth.Truncate(m.CurrentDir, m.Width-20, "…")))
+		switch {
+		case m.DiskUsageLoading:
+			rows = append(rows, "⏳ 계산 중...")
+		case m.DiskUsageErr != "":
+			rows = append(rows, "❌ "+m.DiskUsageErr)
+		case len(m.DiskUsageEntries) == 0:
+			rows = append(rows, "(항목 없음)")
+		default:
+			var maxSize int64
+			for _, e := range m.DiskUsageEntries {
+				if e.Size > maxSize {
+					maxSize = e.Size
+				}
+			}
+			maxRows := m.modalListRows()
+			start, end := visibleWindow(len(m.DiskUsageEntries), m.SelectedDUIdx, maxRows)
+			if start > 0 {
+				rows = append(rows, fmt.Sprintf("  ↑ 위로 %d개 더", start))
+			}
+			for i := start; i < end; i++ {
+				e := m.DiskUsageEntries[i]
+				barLen := 0
+				if maxSize > 0 {
+					barLen = int(float64(e.Size) / float64(maxSize) * 20)
+				}
+				icon := "📄"
+				if e.IsDir {
+					icon = "📁"
+				}
+				name := runewidth.Truncate(icon+" "+e.Name, maxNameW, "…")
+				line := fmt.Sprintf("%-10s %s %s", humanize.Bytes(uint64(e.Size)), runewidth.FillRight(name, maxNameW), strings.Repeat("█", barLen))
+				cursor := "  "
+				if i == m.SelectedDUIdx {
+					cursor = "> "
+					rows = append(rows, m.Theme.CursorRow.Render(cursor+line))
+				} else {
+					rows = append(rows, m.Theme.NormalRow.Render(cursor+line))
+				}
+			}
+			if end < len(m.DiskUsageEntries) {
+				rows = append(rows, fmt.Sprintf("  ↓ 아래로 %d개 더", len(m.DiskUsageEntries)-end))
+			}
+		}
+		rows = append(rows, "\n[ ↑/↓: 이동 ]  [ Enter: 폴더 진입 ]  [ Esc: 닫기 ]")
+		return m.Theme.ModalBox.Render(strings.Join(rows, "\n"))
+
+	case ModalFind, ModalGrep:
+		maxLineW := m.Width - 16
+		if maxLineW < 24 {
+			maxLineW = 24
+		}
+		title := "🔎 파일명 재귀 검색 (find 대체)"
+		if m.ActiveModal == ModalGrep {
+			title = "🔍 파일 내용 재귀 검색 (grep 대체)"
+		}
+		var rows []string
+		rows = append(rows, title+"\n")
+		rows = append(rows, "검색어: "+m.ModalInput.View())
+
+		switch {
+		case m.SearchLoading:
+			rows = append(rows, "\n⏳ 검색 중...")
+		case m.SearchErr != "":
+			rows = append(rows, "\n❌ "+m.SearchErr)
+		case m.SearchResultsPhase:
+			rows = append(rows, "")
+			maxRows := m.modalListRows()
+			if m.ActiveModal == ModalFind {
+				if len(m.FindResults) == 0 {
+					rows = append(rows, "(결과 없음)")
+				}
+				start, end := visibleWindow(len(m.FindResults), m.SelectedSearchIdx, maxRows)
+				if start > 0 {
+					rows = append(rows, fmt.Sprintf("  ↑ 위로 %d개 더", start))
+				}
+				for i := start; i < end; i++ {
+					line := runewidth.Truncate(m.FindResults[i], maxLineW, "…")
+					cursor := "  "
+					if i == m.SelectedSearchIdx {
+						cursor = "> "
+						rows = append(rows, m.Theme.CursorRow.Render(cursor+line))
+					} else {
+						rows = append(rows, m.Theme.NormalRow.Render(cursor+line))
+					}
+				}
+				if end < len(m.FindResults) {
+					rows = append(rows, fmt.Sprintf("  ↓ 아래로 %d개 더", len(m.FindResults)-end))
+				}
+			} else {
+				if len(m.GrepResults) == 0 {
+					rows = append(rows, "(결과 없음)")
+				}
+				start, end := visibleWindow(len(m.GrepResults), m.SelectedSearchIdx, maxRows)
+				if start > 0 {
+					rows = append(rows, fmt.Sprintf("  ↑ 위로 %d개 더", start))
+				}
+				for i := start; i < end; i++ {
+					r := m.GrepResults[i]
+					line := runewidth.Truncate(fmt.Sprintf("%s:%d: %s", r.Path, r.Line, r.Text), maxLineW, "…")
+					cursor := "  "
+					if i == m.SelectedSearchIdx {
+						cursor = "> "
+						rows = append(rows, m.Theme.CursorRow.Render(cursor+line))
+					} else {
+						rows = append(rows, m.Theme.NormalRow.Render(cursor+line))
+					}
+				}
+				if end < len(m.GrepResults) {
+					rows = append(rows, fmt.Sprintf("  ↓ 아래로 %d개 더", len(m.GrepResults)-end))
+				}
+			}
+			rows = append(rows, "\n[ ↑/↓: 이동 ]  [ Enter: 해당 위치로 이동 ]  [ Esc: 닫기 ]")
+		default:
+			rows = append(rows, "\n[ Enter: 검색 실행 ]  [ Esc: 취소 ]")
+		}
 		return m.Theme.ModalBox.Render(strings.Join(rows, "\n"))
 	}
 

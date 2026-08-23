@@ -283,6 +283,17 @@ func ExtractArchive(archivePath string, destDir string) error {
 	return fmt.Errorf("지원되지 않는 압축 형식이거나 필수 도구가 설치되지 않았습니다.")
 }
 
+// CopyPath copies src (file or directory, recursively) into dstDir,
+// preserving its base name, permissions and timestamps. Shells out to
+// `cp -a`, which is available on both Linux (coreutils) and macOS (BSD).
+func CopyPath(src, dstDir string) error {
+	if err := os.MkdirAll(dstDir, 0755); err != nil {
+		return err
+	}
+	dst := filepath.Join(dstDir, filepath.Base(src))
+	return exec.Command("cp", "-a", src, dst).Run()
+}
+
 type Bookmark struct {
 	Name     string `json:"name"`
 	Path     string `json:"path"`

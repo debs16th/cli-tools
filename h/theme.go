@@ -192,7 +192,7 @@ func GetTheme(name string) Theme {
 
 		DiskUsage: lipgloss.NewStyle().
 			Foreground(cGreen).
-			Bold(false),
+			Bold(true),
 
 		ColumnHeader: lipgloss.NewStyle().
 			Background(cSurface).
@@ -249,7 +249,7 @@ func GetTheme(name string) Theme {
 
 		FKeyLabel: lipgloss.NewStyle().
 			Background(cSurfaceBorder).
-			Foreground(cMuted),
+			Foreground(cText),
 
 		ModalBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -264,17 +264,22 @@ func GetTheme(name string) Theme {
 			Padding(1, 2),
 
 		GitModified: lipgloss.NewStyle().
+			Background(cSurfaceBorder).
 			Foreground(cOrange).
 			Bold(true),
 
 		GitUntracked: lipgloss.NewStyle().
-			Foreground(cCyan),
+			Background(cSurfaceBorder).
+			Foreground(cCyan).
+			Bold(true),
 
 		GitAdded: lipgloss.NewStyle().
+			Background(cSurfaceBorder).
 			Foreground(cGreen).
 			Bold(true),
 
 		GitDeleted: lipgloss.NewStyle().
+			Background(cSurfaceBorder).
 			Foreground(cRed).
 			Bold(true),
 	}

@@ -30,6 +30,10 @@ A blazing-fast terminal file manager written in Go with 24-bit TrueColor syntax 
 - **🖼️ Image & Media Cards**: Automatic terminal preview card showing image dimensions, color space, and file metadata without rendering garbled text.
 - **🛡️ Binary Dump Guard**: Automatically filters raw binary executables/data from dumping into terminal stream.
 - **🤖 AI Tool Launcher (`a` key)**: Instant 1-key launcher configured via `~/.config/h/ai_tools.json` (Claude Code, OpenAI Codex, Google Antigravity).
+- **🔎 Recursive Find & Grep (`f` / `F` keys)**: Shells out to `find`/`grep -rn` to search filenames or file contents under the current directory; select a result to jump straight to it.
+- **📊 On-Demand Disk Usage (`u` key)**: `du -d 1`-style breakdown of the current directory's immediate children, sorted largest-first with a mini bar chart — computed only when opened, not on every listing.
+- **🕘 Shell History Browser (`H` key)**: Reads `~/.bash_history` / `~/.zsh_history`, with live filtering and instant re-run of the selected command in the current directory.
+- **⌨️ Real F1–F10 Function Keys**: Midnight Commander-style function-key bar; every bottom-bar action responds to its actual `F1`–`F10` key, not just the number row.
 
 ### ⌨️ `h` Keyboard Shortcuts
 
@@ -48,14 +52,22 @@ A blazing-fast terminal file manager written in Go with 24-bit TrueColor syntax 
 | `.` | Dotfiles Toggle | Show / hide hidden files and folders |
 | `a` / `A` | AI Tool Launcher | Open AI assistant modal (Claude / Codex / AGY) |
 | `t` | tmux Switcher | Launch `t` tmux manager directly from `h` |
+| `f` | Find (recursive) | Search filenames under the current directory, jump to a result |
+| `F` | Grep (recursive) | Search file contents under the current directory (`grep -rn`), jump to a match |
+| `u` / `U` | Disk Usage | On-demand `du -d 1` breakdown of the current directory, sorted by size |
+| `H` | Shell History | Browse & filter `~/.bash_history` / `~/.zsh_history`, run a command in the current dir |
 | `F1` / `?` | Help Modal | Display on-screen keybinding reference guide |
 | `F2` / `i` | File Information | Open modal with detailed permissions, Git status, and size |
+| `F3` / `v` | View File | Open highlighted file read-only in `$PAGER` (default `less`) |
 | `F4` / `e` | Edit File | Open highlighted file in `$EDITOR` (vim/nvim/nano) |
-| `F6` / `r` | Rename | Rename highlighted file or folder |
+| `F5` / `c` | Copy | Copy marked (or highlighted) items into a destination directory |
+| `F6` / `r` | Rename / Move | Rename highlighted file or folder (a different-directory path moves it) |
 | `F7` / `n` | New Directory | Create new folder in current directory |
 | `F8` / `x` / `Del` | Delete / Trash | Open deletion dialog (`t` toggle trash vs permanent) |
 | `F9` / `s` | Sort Mode | Cycle sort order (by Name, Size, Time, Extension) |
 | `q` / `Esc` / `F10` | Quit | Exit `h` (saves current directory for shell integration) |
+
+All ten function-key actions above also respond to the real `F1`–`F10` keys (Midnight Commander style), shown live in the bottom key bar.
 
 ---
 
@@ -165,5 +177,6 @@ All tools are designed with zero mandatory configuration, but support full custo
 - **Go**: 1.22+ (for building `h` from source)
 - **Python**: 3.10+ (for running `t`)
 - **tmux**: 3.0+
+- **`find` / `grep` / `du` / `less`**: standard on Ubuntu and macOS; power `h`'s `f`/`F`/`u`/`F3` shortcuts (each degrades to a clear error message if missing rather than crashing)
 
 
