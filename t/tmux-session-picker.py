@@ -2,8 +2,10 @@
 """Compact keyboard-first tmux workspace manager installed as `t`."""
 from __future__ import annotations
 
-import curses
 import os
+os.environ.setdefault("ESCDELAY", "25")
+
+import curses
 import shutil
 import subprocess
 import sys
@@ -1121,6 +1123,10 @@ def line_for(item: Item, selected: bool, width: int, number: int | None = None) 
 
 
 def picker(win) -> tuple[str, str | None] | None:
+    try:
+        curses.set_escdelay(25)
+    except (AttributeError, curses.error):
+        pass
     set_cursor(0); win.keypad(True)
     view, session, window = "sessions", None, None
     selected = {name: 0 for name in ("sessions", "windows", "panes", "clients", "workspaces")}
@@ -1232,11 +1238,13 @@ def picker(win) -> tuple[str, str | None] | None:
         if key in (curses.KEY_UP, "k") and items: selected[view] = (selected[view] - 1) % len(items); continue
         if key in (curses.KEY_DOWN, "j") and items: selected[view] = (selected[view] + 1) % len(items); continue
         if key in (curses.KEY_LEFT, "\b", "\x7f", curses.KEY_BACKSPACE):
-            if view == "panes": view, window = "windows", None
+            if view == "workspaces": view = "sessions"
+            elif view == "panes": view, window = "windows", None
             elif view in ("windows", "clients"): view, session = "sessions", None
             continue
-        if key in ("q", " "):
-            if view == "panes": view, window = "windows", None
+        if key in ("q", "\x1b"):
+            if view == "workspaces": view = "sessions"
+            elif view == "panes": view, window = "windows", None
             elif view in ("windows", "clients"): view, session = "sessions", None
             else: return None
             continue

@@ -237,6 +237,10 @@ func (m *Model) UpdatePreview() {
 	m.PreviewContent = GeneratePreview(entry, maxLines, maxWidth)
 }
 
+func isEscKey(msg tea.KeyMsg) bool {
+	return msg.Type == tea.KeyEscape || msg.Type == tea.KeyEsc || msg.String() == "esc" || msg.String() == "\x1b"
+}
+
 func (m Model) Init() tea.Cmd {
 	return textinput.Blink
 }
@@ -284,13 +288,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
-		// Modal handling
+		// Modal handling: instant 1-key Escape cancellation for ALL modals
 		if m.ActiveModal != ModalNone {
+			if isEscKey(msg) {
+				m.ActiveModal = ModalNone
+				m.SearchResultsPhase = false
+				return m, nil
+			}
+
 			if m.ActiveModal == ModalMkdir || m.ActiveModal == ModalRename || m.ActiveModal == ModalArchiveExtract || m.ActiveModal == ModalCopy {
-				if msg.String() == "esc" {
-					m.ActiveModal = ModalNone
-					return m, nil
-				} else if msg.String() == "enter" {
+				if msg.String() == "enter" {
 					return m.handleModalSubmit()
 				}
 				var cmd tea.Cmd
@@ -301,9 +308,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// AI 도구 실행기: 프롬프트 입력 + Tab/방향키로 도구 전환
 			if m.ActiveModal == ModalAI {
 				switch msg.String() {
-				case "esc":
-					m.ActiveModal = ModalNone
-					return m, nil
 				case "enter":
 					return m.handleModalSubmit()
 				case "tab", "down", "ctrl+n":
@@ -336,9 +340,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// 히스토리: 입력창은 필터, ↑/↓는 목록 이동
 			if m.ActiveModal == ModalHistory {
 				switch msg.String() {
-				case "esc":
-					m.ActiveModal = ModalNone
-					return m, nil
 				case "enter":
 					return m.handleModalSubmit()
 				case "up", "ctrl+p":
@@ -362,7 +363,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// 용량 보기: ↑/↓ 이동, Enter로 하위 폴더 진입
 			if m.ActiveModal == ModalDiskUsage {
 				switch msg.String() {
-				case "esc", "q":
+				case "q":
 					m.ActiveModal = ModalNone
 					return m, nil
 				case "up":
@@ -384,9 +385,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// 파일명 검색(f) / 내용 검색(F): 첫 Enter로 검색 실행, 이후 ↑/↓로 결과 이동
 			if m.ActiveModal == ModalFind || m.ActiveModal == ModalGrep {
 				switch msg.String() {
-				case "esc":
-					m.ActiveModal = ModalNone
-					return m, nil
 				case "enter":
 					if !m.SearchResultsPhase {
 						query := strings.TrimSpace(m.ModalInput.Value())
@@ -426,7 +424,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 			switch msg.String() {
-			case "esc", "q":
+			case "q":
 				m.ActiveModal = ModalNone
 				return m, nil
 			case "enter":
@@ -498,12 +496,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		// Search mode handling
 		if m.Searching {
-			switch msg.String() {
-			case "esc":
+			if isEscKey(msg) {
 				m.Searching = false
 				m.FilterQuery = ""
 				m.ReloadDirectory()
 				return m, nil
+			}
+			switch msg.String() {
 			case "enter":
 				m.Searching = false
 				m.FilterQuery = m.SearchInput.Value()
@@ -518,8 +517,26 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		// Main navigation keys
+		if isEscKey(msg) {
+			if m.FilterQuery != "" {
+				m.FilterQuery = ""
+				m.ReloadDirectory()
+				m.StatusMessage = "🔍 검색 필터 초기화"
+				m.StatusExpiry = time.Now().Add(1500 * time.Millisecond)
+				return m, nil
+			}
+			if len(m.Marked) > 0 {
+				m.Marked = make(map[string]bool)
+				m.StatusMessage = "선택 해제됨"
+				m.StatusExpiry = time.Now().Add(1500 * time.Millisecond)
+				return m, nil
+			}
+			m.SaveExitDir()
+			return m, tea.Quit
+		}
+
 		switch msg.String() {
-		case "q", "esc", "f10":
+		case "q", "f10":
 			m.SaveExitDir()
 			return m, tea.Quit
 
