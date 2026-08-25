@@ -1,0 +1,33 @@
+package main
+
+import (
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/mattn/go-runewidth"
+)
+
+var ansiRE = regexp.MustCompile("\x1b\\[[0-9;]*m")
+
+func strip(s string) string { return ansiRE.ReplaceAllString(s, "") }
+
+func TestViewWidthConsistency(t *testing.T) {
+	sizes := [][2]int{{60, 20}, {70, 20}, {78, 14}, {90, 24}, {100, 30}, {120, 35}, {167, 29}, {200, 50}, {45, 10}}
+	for _, sz := range sizes {
+		m := InitialModel()
+		m.Width, m.Height = sz[0], sz[1]
+		m.NoAnimation = true
+		out := m.View()
+		lines := strings.Split(out, "\n")
+		for i, line := range lines {
+			w := runewidth.StringWidth(strip(line))
+			if w != m.Width {
+				t.Errorf("size %dx%d line %d width=%d want=%d: %q", sz[0], sz[1], i, w, m.Width, strip(line))
+			}
+		}
+		if len(lines) != m.Height {
+			t.Errorf("size %dx%d got %d lines want %d", sz[0], sz[1], len(lines), m.Height)
+		}
+	}
+}

@@ -9,7 +9,7 @@ Ultra-fast, luxury Tokyo Night terminal workspace tools engineered for seamless 
 | Tool | Language / Runtime | Description | Core Capabilities |
 | :--- | :--- | :--- | :--- |
 | **`h`** | Go (Bubble Tea / Lipgloss) | Native Dual-Pane TUI File Manager | 6 Color Themes, Git Status Badges, Bookmarks, Archive Preview/Extract, Safe Trash, AI Launcher |
-| **`t`** | Python 3 (curses / tmux API) | Futuristic tmux Workspace Manager | Workspace Auto-Scanner, Live Pane Screen HUD, 3D ASCII Animation, Detach/Attach, Palette |
+| **`t`** | Go (Bubble Tea / Lipgloss) | Sidebar-Driven tmux Workspace Manager | Left Sidebar (Sessions/Workspaces/Windows·Panes/Bookmarks/Recent), Live Pane Screen HUD, 3D ASCII Animation, Detach/Attach |
 
 ---
 
@@ -73,12 +73,14 @@ All ten function-key actions above also respond to the real `F1`–`F10` keys (M
 
 ## 🪟 2. `t` (tmux Workspace & Project Manager)
 
-A futuristic terminal workspace manager for tmux featuring an AI telemetry HUD dashboard, real-time pane screen capture, 3D holographic ASCII perspective animation, and project auto-discovery.
+A native Go/Bubble Tea terminal workspace manager for tmux, built on a persistent **left sidebar** (Sessions / Workspaces / Windows·Panes / Bookmarks / Recent) instead of a two-view toggle, featuring an AI telemetry HUD dashboard, real-time pane screen capture, and a 3D holographic ASCII perspective animation. Shares `h`'s exact color palette (`theme.go`) so both tools look like one system.
 
 ### 🎨 Key Features
-- **📁 Project & Workspace Auto-Scanner (`Tab` / `w` key)**: Scans `~/works`, `~/projects`, `~` for Git repos, Rust (`Cargo.toml`), Go (`go.mod`), Node (`package.json`), and Python projects. Press `Enter` on any project to launch a tmux session in that path instantly.
+- **🧭 Left Sidebar Navigation**: Five persistent categories — **Sessions**, **Workspaces**, **Windows/Panes**, **Bookmarks**, **Recent** — jumped to directly via a `g`-leader (`gs`/`gw`/`gp`/`gb`/`gr`) or cycled with `Tab` / `Shift+Tab`. Collapses to a single-column breadcrumb view on narrow terminals (< 78 cols).
+- **📁 Project & Workspace Auto-Scanner**: Scans `~/works`, `~/workspace`, `~/projects`, `~/src`, `~` for Git repos, Rust (`Cargo.toml`), Go (`go.mod`), Node (`package.json`), and Python projects. Press `Enter` on any project to launch a tmux session in that path instantly.
+- **⭐ Bookmarks & 🕘 Recent**: Pin any session/workspace with `a`, jump back to it from the Bookmarks sidebar tab (`d` to remove) — persisted to `~/.config/t/bookmarks.json`. Every successful connection is auto-tracked in the Recent tab (`~/.config/t/recent.json`, newest first).
 - **📺 Live Terminal Monitor HUD**: Real-time pane screen capture (`tmux capture-pane`) embedded in the AI telemetry dashboard, letting you inspect running logs and outputs before connecting.
-- **💫 3D Holographic 'T' Perspective Wireframe**: 14-frame ASCII wireframe rotation with responsive sizing.
+- **💫 3D Holographic 'T' Perspective Wireframe**: 24-frame ASCII wireframe rotation with responsive sizing (disable with `T_NO_ANIMATION=1 t`).
 - **⚡ Fast Workspace Switcher (`1-9` keys)**: Instant connection to running tmux sessions.
 - **🪟 Full Hierarchy Navigation**: Deep dive into `Sessions ➔ Windows ➔ Panes ➔ Clients`.
 - **⌘ Command Palette (`:`)**: Detach current client (`t`/`d`), toggle mouse mode, toggle status bar, toggle renumbering, reload `~/.tmux.conf`, and kill server.
@@ -87,13 +89,17 @@ A futuristic terminal workspace manager for tmux featuring an AI telemetry HUD d
 
 | Keybinding | Scope | Action |
 | :--- | :--- | :--- |
+| `gs` / `gw` / `gp` / `gb` / `gr` | Global | Jump straight to Sessions / Workspaces / Windows·Panes / Bookmarks / Recent |
+| `Tab` / `Shift+Tab` | Global | Cycle sidebar categories forward / backward |
+| `w` | Global | Alias for `gw` (jump to Workspaces) |
 | `1` ~ `9` | Sessions | Fast 1-key attach to session by index |
-| `Tab` / `w` | Global | Toggle between **Sessions** and **Project Workspaces** scanner |
-| `Enter` | Global | Connect to session / workspace / window / pane |
+| `Enter` | Global | Connect to session / workspace / window / pane / bookmark / recent entry |
+| `a` | Sessions / Workspaces | Bookmark the highlighted session or project |
 | `n` | Sessions / Windows | Create new session or new window |
 | `e` | Sessions / Windows / Panes | Rename session, window, or pane title |
 | `x` / `X` | Sessions / Windows / Panes | Kill selected target or kill all other targets |
-| `g` | Sessions | Duplicate session into grouped session |
+| `d` | Bookmarks | Delete the highlighted bookmark |
+| `G` | Sessions | Duplicate session into grouped session |
 | `t` / `d` | Global | Detach current client from tmux session |
 | `→` / `Space` | Sessions / Windows | Drill down into child windows or child panes |
 | `←` / `Backspace` | Windows / Panes | Navigate back to parent session or window |
@@ -105,14 +111,16 @@ A futuristic terminal workspace manager for tmux featuring an AI telemetry HUD d
 | `:` | Global | Open Command Palette |
 | `/` | Global | Search items by name or command |
 | `?` | Global | Display interactive help overlay |
-| `q` | Global | Exit `t` |
+| `q` | Global | Exit `t` (pops one drill level first inside Windows/Panes/Clients) |
+
+> `t` was ported from a Python/curses prototype (`t/tmux-session-picker.py`, kept as an install fallback when no Go toolchain is available) to Go/Bubble Tea to match `h`'s stack ahead of a planned future merge of the two tools into one.
 
 ---
 
 ## 🚀 Installation & Shell Integration
 
 ### 1. One-Line Install
-Clones the repo to `~/.local/share/cli-tools`, builds the Go native binary, and links `h` and `t` to `~/.local/bin/`:
+Clones the repo to `~/.local/share/cli-tools`, builds the Go native binaries, and links `h` and `t` to `~/.local/bin/`:
 
 ```bash
 git clone https://github.com/debs16th/cli-tools.git ~/.local/share/cli-tools && bash ~/.local/share/cli-tools/install.sh
@@ -157,7 +165,7 @@ Removes the `h` and `t` symlinks from `~/.local/bin/` and deletes the cloned rep
 rm -f ~/.local/bin/h ~/.local/bin/t && rm -rf ~/.local/share/cli-tools
 ```
 
-> Cloned the repo somewhere else? Swap the last path for wherever you cloned it (e.g. `rm -rf ./cli-tools`). This does not remove your config files under `~/.config/h/` — delete that too if you want a full clean sweep.
+> Cloned the repo somewhere else? Swap the last path for wherever you cloned it (e.g. `rm -rf ./cli-tools`). This does not remove your config files under `~/.config/h/` or `~/.config/t/` — delete those too if you want a full clean sweep.
 
 ---
 
@@ -167,6 +175,8 @@ All tools are designed with zero mandatory configuration, but support full custo
 
 - **`~/.config/h/bookmarks.json`**: Directory bookmarks managed by `h` (`b` modal)
 - **`~/.config/h/ai_tools.json`**: AI assistant launchers used by `h` (`a` modal)
+- **`~/.config/t/bookmarks.json`**: Session/project bookmarks managed by `t` (`a` add, `d` delete in the Bookmarks sidebar tab)
+- **`~/.config/t/recent.json`**: Auto-tracked recent connections shown in `t`'s Recent sidebar tab
 - **`~/.tmux.conf`**: Standard tmux configuration referenced by `t` (`:` palette)
 
 ---
@@ -174,8 +184,8 @@ All tools are designed with zero mandatory configuration, but support full custo
 ## 🛠️ Requirements & Compatibility
 
 - **Operating System**: Linux (Ubuntu, Debian, Fedora, Arch, Alpine), macOS (Darwin amd64 / arm64)
-- **Go**: 1.22+ (for building `h` from source)
-- **Python**: 3.10+ (for running `t`)
+- **Go**: 1.22+ (for building `h` and `t` from source; both fall back to their original scripts — `h/h.py`, `t/tmux-session-picker.py` — when no Go toolchain is found)
+- **Python**: 3.10+ (only needed for the `t` fallback script above)
 - **tmux**: 3.0+
 - **`find` / `grep` / `du` / `less`**: standard on Ubuntu and macOS; power `h`'s `f`/`F`/`u`/`F3` shortcuts (each degrades to a clear error message if missing rather than crashing)
 
