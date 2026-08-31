@@ -20,6 +20,13 @@ type ptyDataMsg struct {
 	err    error
 }
 
+// terminalConnectedMsg returns the first asynchronous read command only
+// after the PTY has been started. Starting tmux must never block Bubble Tea's
+// event loop (notably when a tmux server is slow or unavailable).
+type terminalConnectedMsg struct {
+	readCmd tea.Cmd
+}
+
 type TerminalManager struct {
 	mu        sync.Mutex
 	target    string
@@ -86,21 +93,8 @@ func (tm *TerminalManager) Resize(w, h int) {
 func (tm *TerminalManager) Connect(target string, w, h int) tea.Cmd {
 	tm.Close()
 
-	tm.mu.Lock()
-	defer tm.mu.Unlock()
-
 	if target == "" {
 		return nil
-	}
-
-	// Prevent infinite recursive attachment if target is the current session
-	if currentSess, ok := CurrentSession(); ok && currentSess != "" {
-		targetSess := strings.Split(target, ":")[0]
-		if targetSess == currentSess {
-			tm.lastError = fmt.Sprintf("현재 실행 중인 세션('%s')입니다. [Enter]를 누르면 직관적으로 접속됩니다.", currentSess)
-			tm.connected = false
-			return nil
-		}
 	}
 
 	if w < 5 {
@@ -109,10 +103,6 @@ func (tm *TerminalManager) Connect(target string, w, h int) tea.Cmd {
 	if h < 3 {
 		h = 3
 	}
-	tm.target = target
-	tm.width = w
-	tm.height = h
-
 	// Ensure session exists or create it via tmux attach/new
 	args := []string{"new-session", "-A", "-s", target}
 	cmd := exec.Command("tmux", args...)
@@ -129,11 +119,19 @@ func (tm *TerminalManager) Connect(target string, w, h int) tea.Cmd {
 
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: uint16(h), Cols: uint16(w)})
 	if err != nil {
+		tm.mu.Lock()
 		tm.lastError = fmt.Sprintf("터미널 시작 실패: %v", err)
 		tm.connected = false
+		tm.mu.Unlock()
 		return nil
 	}
 
+	// Starting tmux can take noticeably longer than a render frame. Keep the
+	// manager lock out of that work so the list/preview never appears frozen.
+	tm.mu.Lock()
+	tm.target = target
+	tm.width = w
+	tm.height = h
 	tm.ptmx = ptmx
 	tm.cmd = cmd
 	tm.connected = true
@@ -141,8 +139,17 @@ func (tm *TerminalManager) Connect(target string, w, h int) tea.Cmd {
 
 	tm.screen = cellbuf.NewScreen(&tm.outBuf, w, h, nil)
 	tm.sw = cellbuf.NewScreenWriter(tm.screen)
-
+	tm.mu.Unlock()
 	return tm.ReadCmd()
+}
+
+// ConnectCmd moves the potentially blocking PTY/tmux startup off the UI
+// update path. The model receives terminalConnectedMsg and begins reading
+// output on the next event-loop turn.
+func (tm *TerminalManager) ConnectCmd(target string, w, h int) tea.Cmd {
+	return func() tea.Msg {
+		return terminalConnectedMsg{readCmd: tm.Connect(target, w, h)}
+	}
 }
 
 func (tm *TerminalManager) ReadCmd() tea.Cmd {
@@ -241,7 +248,7 @@ func (tm *TerminalManager) Render(w, h int) string {
 		if tm.lastError != "" {
 			return fmt.Sprintf("❌ 터미널 연결 오류:\n%s", tm.lastError)
 		}
-		return "🖥 Tmux 터미널에 연결되지 않았습니다.\n\n좌측 목록에서 세션을 선택한 후 [Enter]를 누르면\n이 영역에 실제 tmux 터미널이 열립니다.\n\n• 단축키:\n  Enter   : 터미널 진입 및 접속\n  Ctrl+O  : 터미널 -> 좌측 이동\n  Ctrl+N  : 새 탭 추가\n  Ctrl+W  : 탭 닫기"
+		return "🖥 Tmux 터미널에 연결되지 않았습니다.\n\n왼쪽 목록에서 항목을 선택한 후 Enter를 누르면\n이 영역에서 바로 tmux를 입력할 수 있습니다.\n\n• Ctrl+← / Ctrl+→ 또는 클릭 : 포커스 이동\n• Enter : 연결 후 입력"
 	}
 
 	return cellbuf.Render(tm.screen)

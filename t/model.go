@@ -26,6 +26,9 @@ type FocusArea int
 const (
 	FocusSidebar FocusArea = iota
 	FocusList
+	// FocusPreview is visual focus only. It never consumes keyboard input;
+	// list navigation remains usable until Enter opens a real PTY.
+	FocusPreview
 	FocusTerminal
 )
 
@@ -135,9 +138,12 @@ type Model struct {
 	Window      string
 	LastSession string
 
-	SelectedIdx map[string]int
-	Items       []Item
-	Message     string
+	SelectedIdx   map[string]int
+	Items         []Item
+	Message       string
+	PreviewTarget string
+	PreviewText   string
+	previewDirty  bool
 
 	Bookmarks []Bookmark
 	Recent    []RecentEntry
@@ -245,8 +251,51 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ptyDataMsg:
 		if m.Terminal != nil {
 			m.Terminal.ProcessData(msg)
-			return m, m.Terminal.ReadCmd()
+			// EOF/read errors are terminal states, not work to retry. Reissuing
+			// ReadCmd after an EOF spins immediately and makes the UI appear
+			// frozen after a failed or closed connection.
+			if msg.err == nil {
+				return m, m.Terminal.ReadCmd()
+			}
 		}
+		return m, nil
+
+	case terminalConnectedMsg:
+		return m, msg.readCmd
+
+	case sessionReadyMsg:
+		if msg.err != "" {
+			icon := "❌  "
+			if msg.warn {
+				icon = "⚠️  "
+			}
+			m.Message = icon + msg.err
+			return m, nil
+		}
+		return m.connectAndQuit(msg.sessName)
+
+	case itemsLoadedMsg:
+		if msg.screen != m.Screen || msg.session != m.Session || msg.window != m.Window {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.Items = nil
+			m.Message = "❌  " + msg.err.Error()
+		} else {
+			m.Items = msg.items
+		}
+		m.lastLoad = time.Now()
+		idx := m.SelectedIdx[m.Screen]
+		if len(m.Items) == 0 {
+			idx = 0
+		} else if idx >= len(m.Items) {
+			idx = len(m.Items) - 1
+		}
+		if idx < 0 {
+			idx = 0
+		}
+		m.SelectedIdx[m.Screen] = idx
+		m.refreshPreview()
 		return m, nil
 
 	case tickMsg:
@@ -256,7 +305,31 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if time.Since(m.lastLoad) >= time.Second {
 			m.reloadItems()
 		}
-		return m, tickCmd()
+		cmds := []tea.Cmd{tickCmd()}
+		if m.previewDirty {
+			m.previewDirty = false
+			cmds = append(cmds, fetchPreviewCmd(m.PreviewTarget))
+		}
+		return m, tea.Batch(cmds...)
+
+	case previewResultMsg:
+		// Cursor movement can outrun a single capture-pane round trip, so a
+		// result for a target we've since navigated away from is stale —
+		// applying it would flash an older selection's screen back onto the
+		// current one.
+		if msg.target == "" || msg.target != m.PreviewTarget {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.PreviewText = "아직 실행 중인 tmux 세션이 아닙니다.\n\nEnter 또는 →를 누르면 입력 모드로 전환합니다."
+			return m, nil
+		}
+		text := strings.TrimRight(msg.text, "\n")
+		if text == "" {
+			text = "(터미널 출력이 없습니다)"
+		}
+		m.PreviewText = text
+		return m, nil
 
 	case tea.KeyMsg:
 		return m.handleKey(msg)
@@ -348,6 +421,7 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			idx = (idx + 1) % len(m.Items)
 		}
 		m.SelectedIdx[m.Screen] = idx
+		m.refreshPreview()
 		return m, nil
 	}
 
@@ -357,47 +431,22 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 	l := m.layout()
 
-	// Click in Leftmost Sidebar
-	if l.isWide && msg.X < l.sidebarW {
-		m.Focus = FocusSidebar
-		row := msg.Y - 2 // header rows
-		if row >= 0 && row < len(sidebarCategories) {
-			return m.jumpSidebar(sidebarCategories[row]), nil
-		}
-		tabStartRow := len(sidebarCategories) + 2
-		if row >= tabStartRow && row < tabStartRow+len(m.Tabs) {
-			tabIdx := row - tabStartRow
-			m.loadTabState(tabIdx)
-			return m, nil
-		}
-		if row == tabStartRow+len(m.Tabs) {
-			m.addTab()
-			return m, nil
-		}
-		return m, nil
-	}
-
-	// Click in Center-Left List
+	// Click in the left list.
 	if msg.X >= l.listX && msg.X < l.listX+l.listW && msg.Y >= l.listY && msg.Y < l.listY+l.listHeight {
 		m.Focus = FocusList
 		idx := l.scroll + (msg.Y - l.listY)
 		if idx >= 0 && idx < len(m.Items) {
-			alreadySelected := idx == m.SelectedIdx[m.Screen]
 			m.SelectedIdx[m.Screen] = idx
-			if alreadySelected {
-				item := m.selectedItem()
-				if item != nil {
-					target := m.targetForItem(item)
-					return m.connectToTerminal(target)
-				}
-			}
+			m.refreshPreview()
 		}
 		return m, nil
 	}
 
-	// Click in Right Terminal
-	if l.isWide && msg.X >= l.termX {
-		m.Focus = FocusTerminal
+	// A right-pane click only changes focus. Connection is deliberately
+	// keyboard-explicit (Enter in the list), so mouse exploration cannot
+	// accidentally create or attach a tmux client.
+	if l.isWide && msg.X >= l.termX && msg.X < m.Width && msg.Y >= 0 && msg.Y < m.Height-1 {
+		m.Focus = FocusPreview
 		return m, nil
 	}
 
@@ -431,6 +480,73 @@ func (m *Model) reloadItems() {
 		idx = 0
 	}
 	m.SelectedIdx[m.Screen] = idx
+	m.refreshPreview()
+}
+
+// itemsLoadedMsg carries the result of an async LoadItems() call, tagged
+// with the screen/session/window it was requested for. If the user has
+// since navigated further away by the time it arrives, it's stale and gets
+// dropped instead of clobbering whatever's now on screen (same idea as
+// previewResultMsg's staleness guard below).
+type itemsLoadedMsg struct {
+	screen  string
+	session string
+	window  string
+	items   []Item
+	err     error
+}
+
+// reloadItemsCmd is reloadItems' async twin, used only by the drill-in/out
+// navigation keys (Right/Space to enter windows/panes, Left/Backspace/Esc to
+// back out via popLevel). Those fire on every keystroke while someone is
+// just moving around, and LoadItems() shells out to tmux — running that
+// synchronously blocked the whole UI for as long as tmux took to answer,
+// which is exactly what made bouncing left/right through the list feel like
+// it randomly froze. Every other reloadItems() call site is a one-off
+// action (rename, kill, new window, ...) that isn't repeated rapidly and
+// wants the list to reflect the change immediately, so those are
+// deliberately left calling the synchronous version.
+func reloadItemsCmd(screen, session, window string) tea.Cmd {
+	return func() tea.Msg {
+		items, err := LoadItems(screen, session, window)
+		return itemsLoadedMsg{screen: screen, session: session, window: window, items: items, err: err}
+	}
+}
+
+// refreshPreview only records which target the preview should show next; it
+// never shells out to tmux itself. `capture-pane` is a subprocess round trip
+// (tens of ms once tmux's client/server handshake is counted), and this is
+// called straight from key/mouse handling on every cursor move — running it
+// synchronously here would block Bubble Tea's single-threaded Update loop,
+// so holding an arrow key or spinning the mouse wheel would back up input
+// processing and make the whole UI appear to freeze. Instead this just flags
+// the preview dirty; the tickMsg handler (already on an 85ms cadence) picks
+// it up and fetches it via a real tea.Cmd, off the Update path entirely.
+func (m *Model) refreshPreview() {
+	target := m.targetForItem(m.selectedItem())
+	m.PreviewTarget = target
+	if target == "" {
+		m.PreviewText = "선택한 항목의 화면이 여기에 표시됩니다.\n\nEnter 또는 →를 누르면 우측 tmux 터미널에서 바로 작업할 수 있습니다."
+		m.previewDirty = false
+		return
+	}
+	m.previewDirty = true
+}
+
+type previewResultMsg struct {
+	target string
+	text   string
+	err    error
+}
+
+func fetchPreviewCmd(target string) tea.Cmd {
+	return func() tea.Msg {
+		if target == "" {
+			return previewResultMsg{}
+		}
+		text, err := CapturePane(target)
+		return previewResultMsg{target: target, text: text, err: err}
+	}
 }
 
 func bookmarksToItems(bms []Bookmark) []Item {
@@ -476,6 +592,42 @@ func (m Model) targetForItem(item *Item) string {
 	return item.Name
 }
 
+// sessionReadyMsg reports that a tmux session — created first if it didn't
+// already exist — is ready to attach to.
+type sessionReadyMsg struct {
+	sessName string
+	err      string
+	warn     bool // true = "⚠️" (session no longer exists, not created), false = "❌" (tmux failure)
+}
+
+// ensureSessionCmd moves tmux's has-session/new-session shell-outs off the
+// Update() path. Those calls are just as blocking as the capture-pane call
+// refreshPreview used to make synchronously — running them straight from a
+// key handler froze the whole UI for as long as tmux took to fork a new
+// session (worse on a slow shell rc or a workspace on a slow filesystem),
+// which is exactly what made moving the cursor and pressing Enter feel like
+// it randomly hung. If create is false, a missing session is reported as a
+// warning instead of being created (used for "최근" entries that name an
+// exact session, where conjuring a same-named session back would be wrong).
+func ensureSessionCmd(sessName, dir string, create bool) tea.Cmd {
+	return func() tea.Msg {
+		if !HasSession(sessName) {
+			if !create {
+				return sessionReadyMsg{sessName: sessName, err: "세션이 더 이상 존재하지 않습니다.", warn: true}
+			}
+			args := []string{"new-session", "-d", "-s", sessName}
+			if dir != "" {
+				args = append(args, "-c", dir)
+			}
+			_, stderr, ok := tmuxRun(args...)
+			if !ok {
+				return sessionReadyMsg{sessName: sessName, err: tmuxErrMsg("", stderr)}
+			}
+		}
+		return sessionReadyMsg{sessName: sessName}
+	}
+}
+
 func (m *Model) connectToTerminal(target string) (tea.Model, tea.Cmd) {
 	if target == "" {
 		return m, nil
@@ -494,7 +646,7 @@ func (m *Model) connectToTerminal(target string) (tea.Model, tea.Cmd) {
 	if termH < 3 {
 		termH = 3
 	}
-	cmd := m.Terminal.Connect(target, termW, termH)
+	cmd := m.Terminal.ConnectCmd(target, termW, termH)
 	return m, cmd
 }
 
@@ -577,18 +729,19 @@ func (m Model) jumpWindowsPanes() Model {
 }
 
 func (m Model) cycleSidebar(dir int) Model {
+	views := []SidebarCategory{CatSessions, CatWorkspaces, CatBookmarks, CatRecent}
 	idx := 0
-	for i, c := range sidebarCategories {
+	for i, c := range views {
 		if c == m.Sidebar {
 			idx = i
 			break
 		}
 	}
-	idx = (idx + dir + len(sidebarCategories)) % len(sidebarCategories)
-	return m.jumpSidebar(sidebarCategories[idx])
+	idx = (idx + dir + len(views)) % len(views)
+	return m.jumpSidebar(views[idx])
 }
 
-func (m Model) popLevel() Model {
+func (m Model) popLevel() (Model, tea.Cmd) {
 	switch m.Screen {
 	case "panes":
 		m.Screen = "windows"
@@ -598,8 +751,7 @@ func (m Model) popLevel() Model {
 		m.Session = ""
 		m.Sidebar = CatSessions
 	}
-	m.reloadItems()
-	return m
+	return m, reloadItemsCmd(m.Screen, m.Session, m.Window)
 }
 
 // ── Key Dispatch ────────────────────────────────────────────────────
@@ -607,41 +759,108 @@ func (m Model) popLevel() Model {
 func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
 
+	// 1. Unconditional Emergency Exit: Ctrl+C / Ctrl+Q always cleans up and quits
+	if k == "ctrl+c" || k == "ctrl+q" {
+		if m.Terminal != nil {
+			m.Terminal.Close()
+		}
+		return m, tea.Quit
+	}
+
+	// 2. Modals Key Dispatch
 	if m.ActiveModal != ModalNone {
 		return m.handleModalKey(msg, k)
 	}
 
-	// Hotkeys for tab & focus management
-	if k == "ctrl+n" {
-		m.addTab()
-		return m, nil
-	}
-	if k == "ctrl+w" {
-		m.closeTab(m.ActiveTab)
-		return m, nil
-	}
-	if k == "ctrl+o" {
-		if m.Focus == FocusTerminal {
-			m.Focus = FocusList
-		} else {
-			m.Focus = FocusTerminal
-		}
-		return m, nil
-	}
-
-	// Terminal Focus Mode: All inputs forwarded to PTY terminal
+	// 3. Live Terminal Mode
 	if m.Focus == FocusTerminal {
-		if k == "alt+left" {
+		// Escape back to list
+		if k == "ctrl+o" || k == "ctrl+left" || k == "alt+left" || k == "ctrl+\\" {
 			m.Focus = FocusList
+			m.refreshPreview()
 			return m, nil
 		}
+		// If terminal is disconnected or failed, q / esc returns to list or quits
+		if m.Terminal == nil || !m.Terminal.IsConnected() {
+			if k == "q" {
+				if m.Terminal != nil {
+					m.Terminal.Close()
+				}
+				return m, tea.Quit
+			}
+			if isEscKey(msg) || k == "left" || k == "h" {
+				m.Focus = FocusList
+				m.refreshPreview()
+				return m, nil
+			}
+		}
+		// Forward key to interactive tmux PTY
 		if m.Terminal != nil {
 			m.Terminal.WriteKey(msg)
 		}
 		return m, nil
 	}
 
-	// Navigation Leader key
+	// 4. 'q' ALWAYS quits immediately from normal navigation views
+	if k == "q" {
+		if m.Terminal != nil {
+			m.Terminal.Close()
+		}
+		return m, tea.Quit
+	}
+
+	// 5. Left/Right Pane Focus Switching (Ctrl+O toggles)
+	if k == "ctrl+o" {
+		if m.Focus == FocusPreview {
+			m.Focus = FocusList
+			m.refreshPreview()
+		} else {
+			m.Focus = FocusPreview
+		}
+		return m, nil
+	}
+
+	if m.Focus == FocusPreview {
+		if k == "left" || k == "h" || k == "ctrl+left" || k == "alt+left" || isEscKey(msg) || k == "shift+tab" {
+			m.Focus = FocusList
+			m.refreshPreview()
+			return m, nil
+		}
+		if k == "enter" || k == "right" || k == "l" {
+			if item := m.selectedItem(); item != nil {
+				target := m.targetForItem(item)
+				return m.connectAndQuit(target)
+			}
+			return m, nil
+		}
+		if (k == "up" || k == "k") && len(m.Items) > 0 {
+			idx := m.SelectedIdx[m.Screen]
+			m.SelectedIdx[m.Screen] = (idx - 1 + len(m.Items)) % len(m.Items)
+			m.refreshPreview()
+			return m, nil
+		}
+		if (k == "down" || k == "j") && len(m.Items) > 0 {
+			idx := m.SelectedIdx[m.Screen]
+			m.SelectedIdx[m.Screen] = (idx + 1) % len(m.Items)
+			m.refreshPreview()
+			return m, nil
+		}
+		if k == "tab" {
+			return m.cycleSidebar(1), nil
+		}
+	}
+
+	if k == "ctrl+right" {
+		m.Focus = FocusPreview
+		return m, nil
+	}
+
+	if (k == "right" || k == "l") && !isDrillView(m.Screen) {
+		m.Focus = FocusPreview
+		return m, nil
+	}
+
+	// 6. Navigation Leader key (gs, gw, gp, gb, gr)
 	if m.PendingLeader {
 		m.PendingLeader = false
 		switch k {
@@ -663,65 +882,41 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// 1-9 fast session jump
+	// 7. 1-9 fast session jump
 	if m.Screen == "sessions" && len(k) == 1 && k[0] >= '1' && k[0] <= '9' {
 		idx := int(k[0] - '1')
 		if idx < len(m.Items) {
 			target := m.targetForItem(&m.Items[idx])
-			return m.connectToTerminal(target)
+			return m.connectAndQuit(target)
 		}
 		m.Message = fmt.Sprintf("⚠️  %s번 세션이 없습니다.", k)
 		return m, nil
 	}
 
-	// Sidebar Focus Specific Key Navigation
-	if m.Focus == FocusSidebar {
-		if k == "up" || k == "k" {
-			m = m.cycleSidebar(-1)
-			return m, nil
-		}
-		if k == "down" || k == "j" {
-			m = m.cycleSidebar(1)
-			return m, nil
-		}
-		if k == "right" || k == "l" || k == "tab" || k == "enter" {
-			m.Focus = FocusList
-			return m, nil
-		}
-	}
-
-	// List Focus Specific Key Navigation
-	if m.Focus == FocusList {
-		if k == "left" || k == "h" || k == "shift+tab" {
-			m.Focus = FocusSidebar
-			return m, nil
-		}
-	}
-
+	// 8. List cursor navigation
 	if (k == "up" || k == "k") && len(m.Items) > 0 {
 		idx := m.SelectedIdx[m.Screen]
 		m.SelectedIdx[m.Screen] = (idx - 1 + len(m.Items)) % len(m.Items)
+		m.refreshPreview()
 		return m, nil
 	}
 	if (k == "down" || k == "j") && len(m.Items) > 0 {
 		idx := m.SelectedIdx[m.Screen]
 		m.SelectedIdx[m.Screen] = (idx + 1) % len(m.Items)
+		m.refreshPreview()
 		return m, nil
 	}
-	if k == "left" || k == "backspace" {
+	if k == "left" || k == "backspace" || isEscKey(msg) {
 		if isDrillView(m.Screen) {
-			m = m.popLevel()
+			return m.popLevel()
+		}
+		if isEscKey(msg) {
+			if m.Terminal != nil {
+				m.Terminal.Close()
+			}
+			return m, tea.Quit
 		}
 		return m, nil
-	}
-	if k == "q" || isEscKey(msg) {
-		if isDrillView(m.Screen) {
-			return m.popLevel(), nil
-		}
-		if m.Terminal != nil {
-			m.Terminal.Close()
-		}
-		return m, tea.Quit
 	}
 	if k == "?" {
 		m.ActiveModal = ModalHelp
@@ -833,7 +1028,7 @@ func (m Model) handleSessionsKey(k string, item *Item) (tea.Model, tea.Cmd) {
 			m.LastSession = item.Name
 			m.Screen = "windows"
 			m.Sidebar = CatWindowsPanes
-			m.reloadItems()
+			return m, reloadItemsCmd(m.Screen, m.Session, m.Window)
 		}
 	case "enter":
 		if item != nil {
@@ -884,7 +1079,7 @@ func (m Model) handleWindowsKey(k string, item *Item) (tea.Model, tea.Cmd) {
 		if item != nil {
 			m.Window = item.Key
 			m.Screen = "panes"
-			m.reloadItems()
+			return m, reloadItemsCmd(m.Screen, m.Session, m.Window)
 		}
 	case "enter":
 		if item != nil {
@@ -968,14 +1163,7 @@ func (m Model) handleWorkspacesKey(k string, item *Item) (tea.Model, tea.Cmd) {
 			path = item.Fields[0]
 		}
 		sessName := strings.NewReplacer(".", "-", ":", "-").Replace(item.Name)
-		if !HasSession(sessName) {
-			_, stderr, ok := tmuxRun("new-session", "-d", "-s", sessName, "-c", path)
-			if !ok {
-				m.Message = "❌  " + tmuxErrMsg("", stderr)
-				return m, nil
-			}
-		}
-		return m.connectAndQuit(sessName)
+		return m, ensureSessionCmd(sessName, path, true)
 	case "a":
 		if item != nil {
 			path := item.Key
@@ -997,14 +1185,7 @@ func (m Model) handleBookmarksKey(k string, item *Item) (tea.Model, tea.Cmd) {
 	switch k {
 	case "enter":
 		sessName := strings.NewReplacer(".", "-", ":", "-").Replace(item.Name)
-		if !HasSession(sessName) {
-			_, stderr, ok := tmuxRun("new-session", "-d", "-s", sessName, "-c", item.Key)
-			if !ok {
-				m.Message = "❌  " + tmuxErrMsg("", stderr)
-				return m, nil
-			}
-		}
-		return m.connectAndQuit(sessName)
+		return m, ensureSessionCmd(sessName, item.Key, true)
 	case "d":
 		idx := m.SelectedIdx[m.Screen]
 		m.openConfirm(fmt.Sprintf("북마크 '%s'를 삭제할까요?", item.Name), "delete_bookmark", strconv.Itoa(idx))
@@ -1021,21 +1202,10 @@ func (m Model) handleRecentKey(k string, item *Item) (tea.Model, tea.Cmd) {
 		kind = item.Fields[0]
 	}
 	if kind == "sessions" {
-		if !HasSession(item.Key) {
-			m.Message = "⚠️  세션이 더 이상 존재하지 않습니다."
-			return m, nil
-		}
-		return m.connectAndQuit(item.Key)
+		return m, ensureSessionCmd(item.Key, "", false)
 	}
 	sessName := strings.NewReplacer(".", "-", ":", "-").Replace(item.Name)
-	if !HasSession(sessName) {
-		_, stderr, ok := tmuxRun("new-session", "-d", "-s", sessName, "-c", item.Key)
-		if !ok {
-			m.Message = "❌  " + tmuxErrMsg("", stderr)
-			return m, nil
-		}
-	}
-	return m.connectAndQuit(sessName)
+	return m, ensureSessionCmd(sessName, item.Key, true)
 }
 
 // ── Modal Key Dispatch ──────────────────────────────────────────────
@@ -1129,12 +1299,7 @@ func (m Model) handlePromptSubmit(value string) (tea.Model, tea.Cmd) {
 		if errMsg := SessionNameError(value, ""); errMsg != "" {
 			m.Message = "⚠️  " + errMsg
 		} else {
-			_, stderr, ok := tmuxRun("new-session", "-d", "-s", value)
-			if !ok {
-				m.Message = "❌  " + tmuxErrMsg("", stderr)
-			} else {
-				return m.connectToTerminal(value)
-			}
+			return m, ensureSessionCmd(value, "", true)
 		}
 
 	case "rename_session":

@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // errString mirrors h/external.go's errString — a plain string that
@@ -25,7 +27,9 @@ func tmuxRun(args ...string) (stdout string, stderr string, ok bool) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		return "", "tmux 명령을 찾을 수 없습니다.", false
 	}
-	cmd := exec.Command("tmux", args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "tmux", args...)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf

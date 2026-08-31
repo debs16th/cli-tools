@@ -19,7 +19,6 @@ const (
 // uiLayout is the single source of truth for screen geometry.
 type uiLayout struct {
 	isWide     bool
-	sidebarW   int
 	listX      int
 	listY      int
 	listW      int
@@ -33,9 +32,9 @@ func (m Model) layout() uiLayout {
 	var l uiLayout
 	l.isWide = m.Width >= 78
 	if l.isWide {
-		l.sidebarW = max(sidebarContentWidth(), 20)
-		l.listX = l.sidebarW + 1
-		l.listW = max(26, min(34, (m.Width-l.sidebarW-2)/3))
+		l.listX = 0
+		available := m.Width - 1
+		l.listW = max(30, available*2/5)
 		l.termX = l.listX + l.listW + 1
 		l.termW = m.Width - l.termX
 		if l.termW < 10 {
@@ -43,8 +42,7 @@ func (m Model) layout() uiLayout {
 		}
 	} else {
 		l.listX = 0
-		l.listW = m.Width
-		l.termW = 0
+		l.listW, l.termW = m.Width, m.Width
 	}
 	bodyHeight := m.Height - 1
 	l.listY = 3
@@ -71,13 +69,11 @@ func (m Model) View() string {
 
 	var body string
 	if l.isWide {
-		sidebar := m.renderSidebar()
-		div1 := m.renderVerticalDivider(m.Height - 1)
 		list := m.renderMain()
-		div2 := m.renderVerticalDivider(m.Height - 1)
 		terminal := m.renderRightTerminal()
-
-		body = lipgloss.JoinHorizontal(lipgloss.Top, sidebar, div1, list, div2, terminal)
+		body = lipgloss.JoinHorizontal(lipgloss.Top, list, m.renderVerticalDivider(m.Height-1), terminal)
+	} else if m.Focus == FocusTerminal {
+		body = m.renderRightTerminal()
 	} else {
 		body = m.renderMain()
 	}
@@ -99,75 +95,6 @@ func (m Model) renderVerticalDivider(height int) string {
 }
 
 // ── Sidebar ──────────────────────────────────────────────────────────
-
-func sidebarContentWidth() int {
-	w := runewidth.StringWidth("🧭 t [사이드바]")
-	for _, cat := range sidebarCategories {
-		label := cat.Icon() + " " + cat.Label()
-		candidate := runewidth.StringWidth(label) + 1 + runewidth.StringWidth(cat.LeaderHint())
-		if candidate > w {
-			w = candidate
-		}
-	}
-	return w + 1
-}
-
-func (m Model) renderSidebar() string {
-	l := m.layout()
-	width, height := l.sidebarW, m.Height-1
-
-	var rows []string
-	headerText := "🧭 t [사이드바]"
-	if m.Focus == FocusSidebar {
-		headerText += " *"
-	}
-	rows = append(rows, m.Theme.Breadcrumb.Render(runewidth.FillRight(runewidth.Truncate(headerText, width, ""), width)))
-	rows = append(rows, m.Theme.DimText.Render(strings.Repeat("─", width)))
-
-	for _, cat := range sidebarCategories {
-		label := cat.Icon() + " " + cat.Label()
-		hint := cat.LeaderHint()
-		gap := width - runewidth.StringWidth(label) - runewidth.StringWidth(hint)
-		if gap < 1 {
-			gap = 1
-		}
-		line := runewidth.FillRight(runewidth.Truncate(label+strings.Repeat(" ", gap)+hint, width, ""), width)
-		if cat == m.Sidebar {
-			if m.Focus == FocusSidebar {
-				rows = append(rows, m.Theme.CursorRow.Render(line))
-			} else {
-				rows = append(rows, m.Theme.ExecText.Render(line))
-			}
-		} else {
-			rows = append(rows, m.Theme.NormalRow.Render(line))
-		}
-	}
-
-	rows = append(rows, m.Theme.DimText.Render(strings.Repeat("─", width)))
-	rows = append(rows, m.Theme.DimText.Render(runewidth.FillRight(runewidth.Truncate("📌 탭 목록", width, "…"), width)))
-
-	for i, tab := range m.Tabs {
-		activeMark := " "
-		if i == m.ActiveTab {
-			activeMark = "*"
-		}
-		line := fmt.Sprintf("[%d: %s%s]", i+1, tab.Title, activeMark)
-		line = runewidth.FillRight(runewidth.Truncate(line, width, "…"), width)
-		if i == m.ActiveTab {
-			rows = append(rows, m.Theme.CursorRow.Render(line))
-		} else {
-			rows = append(rows, m.Theme.NormalRow.Render(line))
-		}
-	}
-
-	lineNewTab := runewidth.FillRight(runewidth.Truncate("+ 새 탭 (Ctrl+N)", width, "…"), width)
-	rows = append(rows, m.Theme.DimText.Render(lineNewTab))
-
-	for len(rows) < height {
-		rows = append(rows, strings.Repeat(" ", width))
-	}
-	return strings.Join(rows[:height], "\n")
-}
 
 // ── Main Content Pane (Center List) ──────────────────────────────────
 
@@ -216,12 +143,17 @@ func (m Model) renderMain() string {
 	listW := l.listW
 
 	var out []string
-	bcText := m.breadcrumb()
+	bcText := "○ 목록 · " + m.description()
 	if m.Focus == FocusList {
-		bcText += " *"
+		bcText = "● 활성 목록 · " + m.description()
 	}
-	out = append(out, m.Theme.Breadcrumb.Render(runewidth.FillRight(runewidth.Truncate(bcText, listW, "…"), listW)))
-	out = append(out, m.Theme.DimText.Render(runewidth.FillRight(runewidth.Truncate(m.description(), listW, "…"), listW)))
+	headerLine := runewidth.FillRight(runewidth.Truncate(bcText, listW, "…"), listW)
+	if m.Focus == FocusList {
+		out = append(out, m.Theme.CursorRow.Render(headerLine))
+	} else {
+		out = append(out, m.Theme.Breadcrumb.Render(headerLine))
+	}
+	out = append(out, m.Theme.DimText.Render(runewidth.FillRight(runewidth.Truncate("Tab: 목록 전환  /: 검색  i: 상세", listW, "…"), listW)))
 	out = append(out, m.Theme.DimText.Render(strings.Repeat("─", listW)))
 
 	out = append(out, m.renderItemList(listW, l.listHeight)...)
@@ -438,24 +370,27 @@ func (m Model) renderRightTerminal() string {
 	termW := l.termW
 	height := m.Height - 1
 
-	targetName := ""
-	if m.Terminal != nil {
+	targetName := m.PreviewTarget
+	if m.Terminal != nil && m.Focus == FocusTerminal {
 		targetName = m.Terminal.Target()
 	}
 	if targetName == "" {
 		targetName = "선택 안됨"
 	}
 
-	headerText := fmt.Sprintf("🖥 Tmux: %s", targetName)
-	if m.Focus == FocusTerminal {
-		headerText += " (작업 중: Ctrl+O 복귀)"
+	headerText := fmt.Sprintf("○ preview · %s", targetName)
+	previewActive := m.Focus == FocusPreview || m.Focus == FocusTerminal
+	if m.Focus == FocusTerminal && m.Terminal != nil && m.Terminal.IsConnected() {
+		headerText = fmt.Sprintf("● live · %s  (Ctrl+O: 목록)", targetName)
+	} else if previewActive {
+		headerText = fmt.Sprintf("● 활성 프리뷰 · %s  [Enter로 연결]", targetName)
 	} else {
-		headerText += " [Enter/클릭 진입]"
+		headerText += " [Enter 연결 · Ctrl+→ 포커스]"
 	}
 
 	headerStyle := m.Theme.Breadcrumb
-	if m.Focus == FocusTerminal {
-		headerStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("86"))
+	if previewActive {
+		headerStyle = m.Theme.CursorRow
 	}
 
 	var rows []string
@@ -467,11 +402,14 @@ func (m Model) renderRightTerminal() string {
 		termBodyHeight = 1
 	}
 
-	termStr := ""
-	if m.Terminal != nil {
+	termStr := m.PreviewText
+	if m.Focus == FocusTerminal && m.Terminal != nil && m.Terminal.IsConnected() {
 		termStr = m.Terminal.Render(termW, termBodyHeight)
 	}
-	termLines := strings.Split(termStr, "\n")
+	// cellbuf.Render() returns CRLF. This pane is composed into a larger
+	// Lipgloss frame, so a raw carriage return rewinds the real terminal
+	// cursor and corrupts the adjacent list (which looks like a freeze).
+	termLines := strings.Split(strings.ReplaceAll(termStr, "\r\n", "\n"), "\n")
 
 	for i := 0; i < termBodyHeight; i++ {
 		line := ""
@@ -491,9 +429,11 @@ func (m Model) renderRightTerminal() string {
 
 func (m Model) renderFooter() string {
 	w := m.Width
-	focusHint := "좌측 탐색: 방향키/Tab/h,l  |  Enter: 우측 터미널 접속  |  Ctrl+O: 좌우 이동  |  Ctrl+N: 새 탭"
+	focusHint := "↑↓ 선택  Tab 목록 전환  Enter 연결·입력  Ctrl+→ 포커스  / 검색  ? 도움말"
 	if m.Focus == FocusTerminal {
-		focusHint = "🟢 [우측 Tmux 터미널 작업 중]  |  Ctrl+O 또는 마우스 클릭: 좌측 내비게이션 복귀"
+		focusHint = "우측 tmux 터미널 입력 중  |  Ctrl+← 또는 Ctrl+O: 목록으로"
+	} else if m.Focus == FocusPreview {
+		focusHint = "우측 프리뷰 활성  |  리스트 키는 계속 사용 가능 · Ctrl+←: 목록 강조"
 	}
 	return m.Theme.StatusBar.Render(runewidth.FillRight(runewidth.Truncate(focusHint, w, "…"), w))
 }
@@ -506,11 +446,10 @@ func (m Model) renderModal() string {
 	case ModalHelp:
 		title := "❓  도움말"
 		body := strings.Join([]string{
-			"• 좌측 탐색  : 방향키 / h,j,k,l / Tab / Shift+Tab",
-			"• 터미널 진입: 엔터 (Enter)",
-			"• 좌우 포커스: Ctrl+O",
-			"• 새 탭/닫기 : Ctrl+N / Ctrl+W",
-			"• 빠른 탐색  : gs 세션 / gw 워크스페이스 / gp 창·패널",
+			"• 목록 이동  : 방향키 / j,k",
+			"• 목록 전환  : Tab (세션·작업공간·북마크·최근)",
+			"• 터미널 연결: 목록에서 Enter",
+			"• 포커스 이동: Ctrl+← / Ctrl+→ 또는 마우스 클릭",
 			"• 모달/명령  : / 검색 / : 명령 메뉴 / ? 도움말",
 			"• 종료      : q (좌측 탐색 중)",
 		}, "\n")

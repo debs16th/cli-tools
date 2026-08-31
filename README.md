@@ -9,7 +9,7 @@ Ultra-fast, luxury Tokyo Night terminal workspace tools engineered for seamless 
 | Tool | Language / Runtime | Description | Core Capabilities |
 | :--- | :--- | :--- | :--- |
 | **`h`** | Go (Bubble Tea / Lipgloss) | Native Dual-Pane TUI File Manager | 6 Color Themes, Git Status Badges, Bookmarks, Archive Preview/Extract, Safe Trash, AI Launcher |
-| **`t`** | Go (Bubble Tea / Lipgloss) | Sidebar-Driven tmux Workspace Manager | Left Sidebar (Sessions/Workspaces/Windows·Panes/Bookmarks/Recent), Live Pane Screen HUD, 3D ASCII Animation, Detach/Attach |
+| **`t`** | Go (Bubble Tea / Lipgloss) | Two-Pane tmux Workspace Manager | Left selection list, right preview/live terminal, workspace/session connection |
 
 ---
 
@@ -48,7 +48,10 @@ A blazing-fast terminal file manager written in Go with 24-bit TrueColor syntax 
 | `T` | Theme Palette Modal | Switch color themes with real-time preview |
 | `X` | Extract Archive | Extract highlighted `.zip` / `.tar.gz` / `.tar.xz` / `.7z` |
 | `/` | Fuzzy Search | Real-time filter query across directory contents |
-| `p` / `P` | Preview Toggle | Show / hide live syntax highlighting preview pane |
+| `p` / `P` | Preview Toggle | Show / hide live preview; returns the right pane to preview mode from the terminal |
+| `Ctrl+T` | Embedded Terminal | Start (or restart) an interactive shell in the current directory in the right pane |
+| `Ctrl+O` | Terminal Focus | Move keyboard input between the file list and the running right-pane terminal |
+| `Ctrl+P` | Preview Mode | Return the right pane to file preview without stopping its shell session |
 | `.` | Dotfiles Toggle | Show / hide hidden files and folders |
 | `a` / `A` | AI Launcher & Prompt | Open AI assistant modal to select tool & enter prompt with context |
 | `t` | tmux Switcher | Launch `t` tmux manager directly from `h` |
@@ -73,45 +76,33 @@ All ten function-key actions above also respond to the real `F1`–`F10` keys (M
 
 ## 🪟 2. `t` (tmux Workspace & Project Manager)
 
-A native Go/Bubble Tea terminal workspace manager for tmux, built on a persistent **left sidebar** (Sessions / Workspaces / Windows·Panes / Bookmarks / Recent) instead of a two-view toggle, featuring an AI telemetry HUD dashboard, real-time pane screen capture, and a 3D holographic ASCII perspective animation. Shares `h`'s exact color palette (`theme.go`) so both tools look like one system.
+A native Go/Bubble Tea terminal workspace manager for tmux. The left pane is a focused selection list, the right pane is a live preview of the selected target's screen, and selecting an item hands off to a real `tmux attach`/`switch-client` in your actual terminal. It shares `h`'s color palette (`theme.go`) so both tools look like one system.
 
 ### 🎨 Key Features
-- **🧭 Left Sidebar Navigation**: Five persistent categories — **Sessions**, **Workspaces**, **Windows/Panes**, **Bookmarks**, **Recent** — jumped to directly via a `g`-leader (`gs`/`gw`/`gp`/`gb`/`gr`) or cycled with `Tab` / `Shift+Tab`. Collapses to a single-column breadcrumb view on narrow terminals (< 78 cols).
+- **📋 List-first navigation**: The left list cycles through **Sessions**, **Workspaces**, **Bookmarks**, and **Recent** with `Tab` / `Shift+Tab`; no persistent feature sidebar competes with the selected item.
 - **📁 Project & Workspace Auto-Scanner**: Scans `~/works`, `~/workspace`, `~/projects`, `~/src`, `~` for Git repos, Rust (`Cargo.toml`), Go (`go.mod`), Node (`package.json`), and Python projects. Press `Enter` on any project to launch a tmux session in that path instantly.
-- **⭐ Bookmarks & 🕘 Recent**: Pin any session/workspace with `a`, jump back to it from the Bookmarks sidebar tab (`d` to remove) — persisted to `~/.config/t/bookmarks.json`. Every successful connection is auto-tracked in the Recent tab (`~/.config/t/recent.json`, newest first).
-- **📺 Live Terminal Monitor HUD**: Real-time pane screen capture (`tmux capture-pane`) embedded in the AI telemetry dashboard, letting you inspect running logs and outputs before connecting.
-- **💫 3D Holographic 'T' Perspective Wireframe**: 24-frame ASCII wireframe rotation with responsive sizing (disable with `T_NO_ANIMATION=1 t`).
-- **⚡ Fast Workspace Switcher (`1-9` keys)**: Instant connection to running tmux sessions.
-- **🪟 Full Hierarchy Navigation**: Deep dive into `Sessions ➔ Windows ➔ Panes ➔ Clients`.
-- **⌘ Command Palette (`:`)**: Detach current client (`t`/`d`), toggle mouse mode, toggle status bar, toggle renumbering, reload `~/.tmux.conf`, and kill server.
+- **⭐ Bookmarks & 🕘 Recent**: Pin any session/workspace with `a`, return to it from the list (`d` to remove) — persisted to `~/.config/t/bookmarks.json`. Every successful connection is auto-tracked in the Recent list (`~/.config/t/recent.json`, newest first).
+- **📺 Preview → Real Attach**: Moving in the list captures the selected tmux target's screen in the right pane. Press `Enter` to quit `t` and attach to it for real (`switch-client` if you're already inside tmux, `attach-session` otherwise); use `Ctrl+←`/`Ctrl+→` or click a pane to move focus without connecting.
+- **⚙️ Contextual list actions**: Create, rename, delete, and bookmark actions apply only to the highlighted item, keeping setup where selection already happens.
 
 ### ⌨️ `t` Keyboard Shortcuts
 
 | Keybinding | Scope | Action |
 | :--- | :--- | :--- |
-| `gs` / `gw` / `gp` / `gb` / `gr` | Global | Jump straight to Sessions / Workspaces / Windows·Panes / Bookmarks / Recent |
-| `Tab` / `Shift+Tab` | Global | Cycle sidebar categories forward / backward |
-| `w` | Global | Alias for `gw` (jump to Workspaces) |
-| `1` ~ `9` | Sessions | Fast 1-key attach to session by index |
-| `Enter` | Global | Connect to session / workspace / window / pane / bookmark / recent entry |
+| `↑` / `↓` (`j` / `k`) | List | Move the highlighted item and refresh its preview |
+| `Tab` / `Shift+Tab` | List | Cycle Sessions / Workspaces / Bookmarks / Recent |
+| `Ctrl+←` / `Ctrl+→` | Global | Move focus between list and right preview/terminal without connecting |
+| Mouse click | Pane | Move focus to the clicked list or right pane |
+| `Ctrl+O` / `Alt+←` | Terminal | Return keyboard focus to the left list (plain arrows stay available to tmux) |
+| `Enter` | List | Quit `t` and attach to the selected target for real (`switch-client`/`attach-session`) |
 | `a` | Sessions / Workspaces | Bookmark the highlighted session or project |
-| `n` | Sessions / Windows | Create new session or new window |
-| `e` | Sessions / Windows / Panes | Rename session, window, or pane title |
-| `x` / `X` | Sessions / Windows / Panes | Kill selected target or kill all other targets |
+| `n` | Sessions | Create a session |
+| `e` | Sessions | Rename the highlighted session |
+| `x` / `X` | Sessions | Delete the highlighted session / all other sessions |
 | `d` | Bookmarks | Delete the highlighted bookmark |
-| `G` | Sessions | Duplicate session into grouped session |
-| `t` / `d` | Global | Detach current client from tmux session |
-| `→` / `Space` | Sessions / Windows | Drill down into child windows or child panes |
-| `←` / `Backspace` | Windows / Panes | Navigate back to parent session or window |
-| `v` / `h` | Panes | Split pane horizontally (`v`) or vertically (`h`) |
-| `z` | Panes | Toggle pane zoom (`[ZOOM]`) |
-| `H` / `J` / `K` / `L` | Panes | Resize pane boundaries in 5-cell increments |
-| `[` | Panes | Enter tmux copy mode |
-| `y` | Panes | Copy pane contents to system clipboard |
-| `:` | Global | Open Command Palette |
-| `/` | Global | Search items by name or command |
-| `?` | Global | Display interactive help overlay |
-| `q` | Global | Exit `t` (pops one drill level first inside Windows/Panes/Clients) |
+| `/` | List | Search the current list |
+| `?` | List | Display interactive help |
+| `q` | List | Exit `t` |
 
 > `t` was ported from a Python/curses prototype (`t/tmux-session-picker.py`, kept as an install fallback when no Go toolchain is available) to Go/Bubble Tea to match `h`'s stack ahead of a planned future merge of the two tools into one.
 
@@ -175,8 +166,8 @@ All tools are designed with zero mandatory configuration, but support full custo
 
 - **`~/.config/h/bookmarks.json`**: Directory bookmarks managed by `h` (`b` modal)
 - **`~/.config/h/ai_tools.json`**: AI assistant launchers used by `h` (`a` modal)
-- **`~/.config/t/bookmarks.json`**: Session/project bookmarks managed by `t` (`a` add, `d` delete in the Bookmarks sidebar tab)
-- **`~/.config/t/recent.json`**: Auto-tracked recent connections shown in `t`'s Recent sidebar tab
+- **`~/.config/t/bookmarks.json`**: Session/project bookmarks managed by `t` (`a` add, `d` delete in the Bookmarks list)
+- **`~/.config/t/recent.json`**: Auto-tracked recent connections shown in `t`'s Recent list
 - **`~/.tmux.conf`**: Standard tmux configuration referenced by `t` (`:` palette)
 
 ---
@@ -188,5 +179,3 @@ All tools are designed with zero mandatory configuration, but support full custo
 - **Python**: 3.10+ (only needed for the `t` fallback script above)
 - **tmux**: 3.0+
 - **`find` / `grep` / `du` / `less`**: standard on Ubuntu and macOS; power `h`'s `f`/`F`/`u`/`F3` shortcuts (each degrades to a clear error message if missing rather than crashing)
-
-
