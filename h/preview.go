@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -22,6 +23,8 @@ var BinaryExtensions = map[string]bool{
 	".mp3": true, ".wav": true, ".flac": true, ".m4a": true, ".ogg": true, ".aac": true,
 	".mp4": true, ".mkv": true, ".mov": true, ".avi": true, ".webm": true,
 }
+
+const maxPreviewBytes = 256 * 1024
 
 func isBinaryFile(path string) bool {
 	f, err := os.Open(path)
@@ -129,7 +132,14 @@ func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 	}
 
 	// Read text / code file and apply Chroma syntax highlighting
-	contentBytes, err := os.ReadFile(entry.Path)
+	file, err := os.Open(entry.Path)
+	if err != nil {
+		return fmt.Sprintf("파일을 읽을 수 없습니다: %v", err)
+	}
+	defer file.Close()
+	// A preview only needs the first visible lines. Limiting the read protects
+	// navigation from multi-megabyte logs and generated source files.
+	contentBytes, err := io.ReadAll(io.LimitReader(file, maxPreviewBytes))
 	if err != nil {
 		return fmt.Sprintf("파일을 읽을 수 없습니다: %v", err)
 	}

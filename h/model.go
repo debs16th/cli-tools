@@ -35,6 +35,20 @@ const (
 	ModalGrep
 )
 
+type FocusArea int
+
+const (
+	FocusFileList FocusArea = iota
+	FocusTerminal
+)
+
+type RightPanelMode int
+
+const (
+	RightPanelPreview RightPanelMode = iota
+	RightPanelTerminal
+)
+
 type Model struct {
 	CurrentDir          string
 	Entries             []FileEntry
@@ -44,6 +58,9 @@ type Model struct {
 	Width               int
 	Height              int
 	ShowPreview         bool
+	Focus               FocusArea
+	RightPanel          RightPanelMode
+	Terminal            *TerminalManager
 	ShowHidden          bool
 	SortKey             string
 	SortAsc             bool
@@ -67,6 +84,10 @@ type Model struct {
 	Theme               Theme
 	gitCache            map[string]string
 	gitCacheDir         string
+	// allEntries is the directory listing before an in-memory name filter.
+	// Re-reading a large directory for every typed character is needlessly slow.
+	allEntries   []FileEntry
+	previewCache map[string]string
 
 	// 쉘 명령어 히스토리 (H)
 	History            []string
@@ -122,6 +143,9 @@ func InitialModel(startDir, cwdFile string) Model {
 		CurrentDir:     cwd,
 		Marked:         make(map[string]bool),
 		ShowPreview:    true,
+		Focus:          FocusFileList,
+		RightPanel:     RightPanelPreview,
+		Terminal:       NewTerminalManager(),
 		ShowHidden:     false,
 		SortKey:        "name",
 		SortAsc:        true,
@@ -134,6 +158,7 @@ func InitialModel(startDir, cwdFile string) Model {
 		DeleteSafeMode: true,
 		CwdFile:        cwdFile,
 		Theme:          DefaultTheme(),
+		previewCache:   make(map[string]string),
 	}
 
 	m.ReloadDirectory()
@@ -153,16 +178,22 @@ func (m *Model) ReloadDirectory() {
 		entries = []FileEntry{}
 	}
 
+	m.allEntries = entries
+	m.applyFilter()
+}
+
+// applyFilter updates the visible entries without touching the filesystem.
+func (m *Model) applyFilter() {
 	var filtered []FileEntry
 	if m.FilterQuery != "" {
 		q := strings.ToLower(m.FilterQuery)
-		for _, e := range entries {
+		for _, e := range m.allEntries {
 			if strings.Contains(strings.ToLower(e.Name), q) {
 				filtered = append(filtered, e)
 			}
 		}
 	} else {
-		filtered = entries
+		filtered = m.allEntries
 	}
 
 	// Always ensure parent entry ".." exists at the top if not root
@@ -234,7 +265,49 @@ func (m *Model) UpdatePreview() {
 		maxWidth = 10
 	}
 
-	m.PreviewContent = GeneratePreview(entry, maxLines, maxWidth)
+	cacheKey := fmt.Sprintf("%s:%d:%d:%d:%d", entry.Path, entry.Size, entry.ModTime.UnixNano(), maxLines, maxWidth)
+	if preview, ok := m.previewCache[cacheKey]; ok {
+		m.PreviewContent = preview
+		return
+	}
+	preview := GeneratePreview(entry, maxLines, maxWidth)
+	if len(m.previewCache) >= 64 {
+		m.previewCache = make(map[string]string)
+	}
+	m.previewCache[cacheKey] = preview
+	m.PreviewContent = preview
+}
+
+// terminalDimensions returns the usable content size inside the right panel.
+// It intentionally matches the preview panel's border and header geometry.
+func (m Model) terminalDimensions() (width, height int, ok bool) {
+	if m.Width < 96 {
+		return 0, 0, false
+	}
+	fileListW := int(float64(m.Width) * 0.52)
+	panelW := m.Width - fileListW - 1
+	mainHeight := m.Height - 3
+	if panelW < 12 || mainHeight < 6 {
+		return 0, 0, false
+	}
+	return panelW - 2, mainHeight - 3, true
+}
+
+func (m Model) startTerminal() (tea.Model, tea.Cmd) {
+	width, height, ok := m.terminalDimensions()
+	if !ok {
+		m.StatusMessage = "⚠️ 우측 터미널은 가로 96칸 이상의 화면에서 사용할 수 있습니다."
+		m.StatusExpiry = time.Now().Add(3 * time.Second)
+		return m, nil
+	}
+	if m.Terminal == nil {
+		m.Terminal = NewTerminalManager()
+	}
+	m.RightPanel = RightPanelTerminal
+	m.Focus = FocusTerminal
+	m.StatusMessage = fmt.Sprintf("⌨️ 터미널 시작: %s", m.CurrentDir)
+	m.StatusExpiry = time.Now().Add(2 * time.Second)
+	return m, m.Terminal.StartShell(m.CurrentDir, width, height)
 }
 
 func isEscKey(msg tea.KeyMsg) bool {
@@ -254,6 +327,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.Height = msg.Height
 		m.AdjustScroll()
 		m.UpdatePreview()
+		if m.Terminal != nil {
+			if width, height, ok := m.terminalDimensions(); ok {
+				m.Terminal.Resize(width, height)
+			}
+		}
+		return m, nil
+
+	case ptyDataMsg:
+		if m.Terminal != nil {
+			m.Terminal.ProcessData(msg)
+			return m, m.Terminal.ReadCmd()
+		}
 		return m, nil
 
 	case findResultMsg:
@@ -288,6 +373,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		if m.ActiveModal == ModalNone && m.Focus == FocusTerminal {
+			switch msg.String() {
+			case "ctrl+o", "alt+left":
+				m.Focus = FocusFileList
+				return m, nil
+			case "ctrl+t":
+				return m.startTerminal()
+			default:
+				if m.Terminal != nil {
+					m.Terminal.WriteKey(msg)
+				}
+				return m, nil
+			}
+		}
+
 		// Modal handling: instant 1-key Escape cancellation for ALL modals
 		if m.ActiveModal != ModalNone {
 			if isEscKey(msg) {
@@ -499,19 +599,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if isEscKey(msg) {
 				m.Searching = false
 				m.FilterQuery = ""
-				m.ReloadDirectory()
+				m.applyFilter()
 				return m, nil
 			}
 			switch msg.String() {
 			case "enter":
 				m.Searching = false
 				m.FilterQuery = m.SearchInput.Value()
-				m.ReloadDirectory()
+				m.applyFilter()
 				return m, nil
 			default:
 				m.SearchInput, cmd = m.SearchInput.Update(msg)
 				m.FilterQuery = m.SearchInput.Value()
-				m.ReloadDirectory()
+				m.applyFilter()
 				return m, cmd
 			}
 		}
@@ -520,7 +620,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if isEscKey(msg) {
 			if m.FilterQuery != "" {
 				m.FilterQuery = ""
-				m.ReloadDirectory()
+				m.applyFilter()
 				m.StatusMessage = "🔍 검색 필터 초기화"
 				m.StatusExpiry = time.Now().Add(1500 * time.Millisecond)
 				return m, nil
@@ -531,12 +631,36 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.StatusExpiry = time.Now().Add(1500 * time.Millisecond)
 				return m, nil
 			}
+			if m.Terminal != nil {
+				m.Terminal.Close()
+			}
 			m.SaveExitDir()
 			return m, tea.Quit
 		}
 
 		switch msg.String() {
+		case "ctrl+o":
+			if m.Terminal != nil && m.Terminal.IsConnected() && m.Width >= 96 {
+				m.RightPanel = RightPanelTerminal
+				m.Focus = FocusTerminal
+				return m, nil
+			}
+			m.StatusMessage = "⌨️ Ctrl+T로 우측 터미널을 시작하세요."
+			m.StatusExpiry = time.Now().Add(2 * time.Second)
+
+		case "ctrl+t":
+			return m.startTerminal()
+
+		case "ctrl+p":
+			m.RightPanel = RightPanelPreview
+			m.Focus = FocusFileList
+			m.StatusMessage = "👁️ 우측 패널: 미리보기"
+			m.StatusExpiry = time.Now().Add(2 * time.Second)
+
 		case "q", "f10":
+			if m.Terminal != nil {
+				m.Terminal.Close()
+			}
 			m.SaveExitDir()
 			return m, tea.Quit
 
@@ -706,6 +830,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "p", "P":
+			if m.RightPanel == RightPanelTerminal {
+				m.RightPanel = RightPanelPreview
+				m.ShowPreview = true
+				m.StatusMessage = "👁️ 우측 패널: 미리보기 (Ctrl+O로 터미널 복귀)"
+				m.StatusExpiry = time.Now().Add(2 * time.Second)
+				m.UpdatePreview()
+				return m, nil
+			}
 			m.ShowPreview = !m.ShowPreview
 			if m.ShowPreview {
 				m.StatusMessage = "라이브 미리보기: 표시 (ON)"
@@ -1192,13 +1324,14 @@ func (m Model) View() string {
 	if strings.HasPrefix(dispPath, home) {
 		dispPath = "~" + strings.TrimPrefix(dispPath, home)
 	}
-	leftHeader := fmt.Sprintf(" 🧭 %s ", dispPath)
-	rightHeader := fmt.Sprintf(" 💾 %s 여유 ", m.DiskFree)
+	leftHeader := fmt.Sprintf("  h  ›  %s ", dispPath)
+	rightHeader := fmt.Sprintf(" %d 항목  ·  💾 %s 여유 ", len(m.Entries), m.DiskFree)
 	availHeaderW := m.Width - runewidth.StringWidth(rightHeader)
 	if availHeaderW < 10 {
 		availHeaderW = 10
 	}
-	headerLine := m.Theme.Breadcrumb.Render(runewidth.FillRight(leftHeader, availHeaderW)) + m.Theme.DiskUsage.Render(rightHeader)
+	headerLeft := runewidth.FillRight(runewidth.Truncate(leftHeader, availHeaderW, "…"), availHeaderW)
+	headerLine := m.Theme.Breadcrumb.Render(headerLeft) + m.Theme.DiskUsage.Render(rightHeader)
 	headerView := m.Theme.HeaderBar.Render(headerLine)
 
 	// 2. Main Content Layout (Miller Columns / Dual Pane)
@@ -1229,16 +1362,19 @@ func (m Model) View() string {
 	}
 
 	var mainView string
-	isWide := m.Width >= 90 && m.ShowPreview
+	isWide := m.Width >= 96 && m.ShowPreview
 
 	if isWide {
-		fileListW := int(float64(m.Width) * 0.46)
+		fileListW := int(float64(m.Width) * 0.52)
 		previewW := m.Width - fileListW - 1
 
 		fileListView := m.renderFileList(fileListW, listHeight, scrollOffset)
-		previewView := m.renderPreviewPane(previewW, mainHeight)
+		rightPanel := m.renderPreviewPane(previewW, mainHeight)
+		if m.RightPanel == RightPanelTerminal {
+			rightPanel = m.renderTerminalPane(previewW, mainHeight)
+		}
 
-		mainView = lipgloss.JoinHorizontal(lipgloss.Top, fileListView, " ", previewView)
+		mainView = lipgloss.JoinHorizontal(lipgloss.Top, fileListView, m.Theme.ColumnBorder.Render("│"), rightPanel)
 	} else {
 		mainView = m.renderFileList(m.Width, listHeight, scrollOffset)
 	}
@@ -1266,7 +1402,7 @@ func (m Model) View() string {
 		if m.StatusMessage != "" && time.Now().Before(m.StatusExpiry) {
 			statusLeft = " " + m.StatusMessage
 		} else {
-			statusLeft += " │ a:AI │ t:tmux │ p:미리보기"
+			statusLeft += " │ Ctrl+T:터미널 │ Ctrl+O:포커스 │ Ctrl+P:미리보기"
 			if m.Width >= 100 {
 				statusLeft += " │ f:찾기 F:grep u:용량 H:이력"
 			}
@@ -1278,7 +1414,8 @@ func (m Model) View() string {
 	if availStatusW < 10 {
 		availStatusW = 10
 	}
-	statusLine := m.Theme.StatusBar.Render(runewidth.FillRight(statusLeft, availStatusW) + sortStr)
+	statusLeft = runewidth.FillRight(runewidth.Truncate(statusLeft, availStatusW, "…"), availStatusW)
+	statusLine := m.Theme.StatusBar.Render(statusLeft + sortStr)
 
 	// 4. Bottom Function Keys
 	fkeys := []struct {
@@ -1295,7 +1432,12 @@ func (m Model) View() string {
 	var fkeyParts []string
 	for _, fk := range fkeys {
 		numPart := m.Theme.FKeyNum.Render(fk.num)
-		labelPart := m.Theme.FKeyLabel.Render(runewidth.FillRight(fk.label, slotW-len(fk.num)))
+		labelW := slotW - runewidth.StringWidth(fk.num)
+		if labelW < 1 {
+			labelW = 1
+		}
+		label := runewidth.FillRight(runewidth.Truncate(fk.label, labelW, ""), labelW)
+		labelPart := m.Theme.FKeyLabel.Render(label)
 		fkeyParts = append(fkeyParts, numPart+labelPart)
 	}
 	fkeysLine := lipgloss.JoinHorizontal(lipgloss.Top, fkeyParts...)
@@ -1506,6 +1648,44 @@ func (m Model) renderPreviewPane(width int, height int) string {
 
 	allContent := headerLine + "\n" + strings.Join(clippedBody, "\n")
 	return m.Theme.PreviewBox.Width(innerW).Height(innerHeight).Render(allContent)
+}
+
+func (m Model) renderTerminalPane(width int, height int) string {
+	if width < 10 || height < 4 {
+		return ""
+	}
+	innerW, innerHeight := width-2, height-2
+	bodyHeight := innerHeight - 1
+	if bodyHeight < 1 {
+		bodyHeight = 1
+	}
+
+	path := m.CurrentDir
+	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(path, home) {
+		path = "~" + strings.TrimPrefix(path, home)
+	}
+	title := " ⌨ TERMINAL · " + path
+	if m.Focus == FocusTerminal {
+		title += "  [입력 중 · Ctrl+O 복귀]"
+	} else {
+		title += "  [Ctrl+O 입력]"
+	}
+	header := m.Theme.PreviewHeader.Render(runewidth.FillRight(runewidth.Truncate(title, innerW, "…"), innerW))
+
+	body := "터미널을 시작하는 중..."
+	if m.Terminal != nil {
+		body = m.Terminal.Render(innerW, bodyHeight)
+	}
+	lines := strings.Split(body, "\n")
+	clipped := make([]string, 0, bodyHeight)
+	for i := 0; i < bodyHeight; i++ {
+		line := ""
+		if i < len(lines) {
+			line = lines[i]
+		}
+		clipped = append(clipped, runewidth.FillRight(runewidth.Truncate(line, innerW, ""), innerW))
+	}
+	return m.Theme.PreviewBox.Width(innerW).Height(innerHeight).Render(header + "\n" + strings.Join(clipped, "\n"))
 }
 
 // modalListRows returns how many result rows a scrollable modal

@@ -32,6 +32,9 @@ func main() {
 	}
 
 	if fm, ok := finalModel.(Model); ok {
+		if fm.Terminal != nil {
+			fm.Terminal.Close()
+		}
 		fm.SaveExitDir()
 	}
 }
