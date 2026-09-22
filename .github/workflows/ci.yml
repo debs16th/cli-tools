@@ -23,11 +23,9 @@ jobs:
       uses: actions/setup-go@v5
       with:
         go-version: '1.23'
-        cache-dependency-path: h/go.sum
-
-    - name: Verify Python Script (t)
-      run: |
-        python3 -m py_compile t/tmux-session-picker.py
+        cache-dependency-path: |
+          h/go.sum
+          t/go.sum
 
     - name: Build Go binary (h)
       env:
@@ -38,8 +36,23 @@ jobs:
         cd h
         go build -v -o dist/h-${{ matrix.goos }}-${{ matrix.goarch }} .
 
-    - name: Upload Binary Artifact
+    - name: Build Go binary (t)
+      env:
+        GOOS: ${{ matrix.goos }}
+        GOARCH: ${{ matrix.goarch }}
+        CGO_ENABLED: 0
+      run: |
+        cd t
+        go build -v -o dist/t-${{ matrix.goos }}-${{ matrix.goarch }} .
+
+    - name: Upload Binary Artifact (h)
       uses: actions/upload-artifact@v4
       with:
         name: h-${{ matrix.goos }}-${{ matrix.goarch }}
         path: h/dist/h-${{ matrix.goos }}-${{ matrix.goarch }}
+
+    - name: Upload Binary Artifact (t)
+      uses: actions/upload-artifact@v4
+      with:
+        name: t-${{ matrix.goos }}-${{ matrix.goarch }}
+        path: t/dist/t-${{ matrix.goos }}-${{ matrix.goarch }}

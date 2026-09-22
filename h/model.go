@@ -881,14 +881,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return nil
 				})
 			}
-			// Fallback: look relative to this binary
+			// Fallback: look relative to this binary (e.g. ../t/t-native)
 			if exePath, err := os.Executable(); err == nil {
-				tScript := filepath.Join(filepath.Dir(exePath), "..", "lib", "cli-tools", "t", "tmux-session-picker.py")
-				if _, err := os.Stat(tScript); err == nil {
-					c := exec.Command("python3", tScript)
-					return m, tea.ExecProcess(c, func(err error) tea.Msg {
-						return nil
-					})
+				for _, rel := range []string{"t-native", filepath.Join("..", "t", "t-native")} {
+					tBin := filepath.Join(filepath.Dir(exePath), rel)
+					if _, err := os.Stat(tBin); err == nil {
+						c := exec.Command(tBin)
+						return m, tea.ExecProcess(c, func(err error) tea.Msg {
+							return nil
+						})
+					}
 				}
 			}
 			m.StatusMessage = "⚠️ tmux 매니저 (t)를 찾을 수 없습니다. PATH에 추가하세요."

@@ -104,7 +104,7 @@ A native Go/Bubble Tea terminal workspace manager for tmux. The left pane is a f
 | `?` | List | Display interactive help |
 | `q` | List | Exit `t` |
 
-> `t` was ported from a Python/curses prototype (`t/tmux-session-picker.py`, kept as an install fallback when no Go toolchain is available) to Go/Bubble Tea to match `h`'s stack ahead of a planned future merge of the two tools into one.
+> `t` was ported from a Python/curses prototype to Go/Bubble Tea to match `h`'s stack ahead of a planned future merge of the two tools into one.
 
 ---
 
@@ -175,7 +175,6 @@ All tools are designed with zero mandatory configuration, but support full custo
 ## 🛠️ Requirements & Compatibility
 
 - **Operating System**: Linux (Ubuntu, Debian, Fedora, Arch, Alpine), macOS (Darwin amd64 / arm64)
-- **Go**: 1.22+ (for building `h` and `t` from source; both fall back to their original scripts — `h/h.py`, `t/tmux-session-picker.py` — when no Go toolchain is found)
-- **Python**: 3.10+ (only needed for the `t` fallback script above)
+- **Go**: 1.22+ (for building `h` and `t` from source)
 - **tmux**: 3.0+
 - **`find` / `grep` / `du` / `less`**: standard on Ubuntu and macOS; power `h`'s `f`/`F`/`u`/`F3` shortcuts (each degrades to a clear error message if missing rather than crashing)

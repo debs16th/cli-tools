@@ -4,6 +4,8 @@ h/h-native
 h/hdir
 t/t
 t/t-native
+h/dist/
+t/dist/
 
 # Python cache
 __pycache__/

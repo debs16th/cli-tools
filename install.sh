@@ -6,33 +6,28 @@ BIN_DIR="$HOME/.local/bin"
 
 mkdir -p "$BIN_DIR"
 
+GO_BIN="go"
+if ! command -v "$GO_BIN" >/dev/null 2>&1; then
+    if [ -x "$HOME/.local/go/bin/go" ]; then
+        GO_BIN="$HOME/.local/go/bin/go"
+    else
+        echo "❌ Error: Go toolchain not found. Please install Go (1.22+) to build h and t." >&2
+        exit 1
+    fi
+fi
+
 echo "==> Building and installing h (File Manager)..."
 if [ -d "$DIR/h" ]; then
     cd "$DIR/h"
-    if command -v go >/dev/null 2>&1; then
-        go build -o h-native .
-        ln -sf "$DIR/h/h-native" "$BIN_DIR/h"
-    elif [ -x "$HOME/.local/go/bin/go" ]; then
-        "$HOME/.local/go/bin/go" build -o h-native .
-        ln -sf "$DIR/h/h-native" "$BIN_DIR/h"
-    else
-        ln -sf "$DIR/h/h.py" "$BIN_DIR/h"
-    fi
+    "$GO_BIN" build -o h-native .
+    ln -sf "$DIR/h/h-native" "$BIN_DIR/h"
 fi
 
 echo "==> Building and installing t (tmux Workspace Manager)..."
 if [ -d "$DIR/t" ]; then
     cd "$DIR/t"
-    if command -v go >/dev/null 2>&1; then
-        go build -o t-native .
-        ln -sf "$DIR/t/t-native" "$BIN_DIR/t"
-    elif [ -x "$HOME/.local/go/bin/go" ]; then
-        "$HOME/.local/go/bin/go" build -o t-native .
-        ln -sf "$DIR/t/t-native" "$BIN_DIR/t"
-    else
-        chmod +x "$DIR/t/tmux-session-picker.py"
-        ln -sf "$DIR/t/tmux-session-picker.py" "$BIN_DIR/t"
-    fi
+    "$GO_BIN" build -o t-native .
+    ln -sf "$DIR/t/t-native" "$BIN_DIR/t"
 fi
 
 echo "✅ All CLI tools installed successfully in $BIN_DIR!"
