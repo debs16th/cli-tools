@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -54,7 +56,7 @@ type Model struct {
 	Entries             []FileEntry
 	Cursor              int
 	ScrollOffset        int
-	Marked              map[string]bool
+	Marked              map[string]int64 // marked path → size (0 for directories)
 	Width               int
 	Height              int
 	ShowPreview         bool
@@ -88,6 +90,19 @@ type Model struct {
 	// Re-reading a large directory for every typed character is needlessly slow.
 	allEntries   []FileEntry
 	previewCache map[string]string
+
+	// Background work requested during Update and dispatched by the Update
+	// wrapper; the sequence numbers drop results that arrive after newer
+	// requests (e.g. the user navigated on while git status was running).
+	gitSeq      int
+	gitWant     bool
+	previewSeq  int
+	archiveWant *archivePreviewRequest
+	searchSeq   int
+	duSeq       int
+	busyOps     int // file operations (copy/delete/extract) still running
+
+	themeBeforeModal Theme // restored when the theme picker is cancelled
 
 	// 쉘 명령어 히스토리 (H)
 	History            []string
@@ -141,7 +156,7 @@ func InitialModel(startDir, cwdFile string) Model {
 
 	m := Model{
 		CurrentDir:     cwd,
-		Marked:         make(map[string]bool),
+		Marked:         make(map[string]int64),
 		ShowPreview:    true,
 		Focus:          FocusFileList,
 		RightPanel:     RightPanelPreview,
@@ -165,21 +180,133 @@ func InitialModel(startDir, cwdFile string) Model {
 	return m
 }
 
-func (m *Model) ReloadDirectory() {
+// setStatus shows a transient message in the status bar.
+func (m *Model) setStatus(msg string, d time.Duration) {
+	m.StatusMessage = msg
+	m.StatusExpiry = time.Now().Add(d)
+}
+
+// ReloadDirectory re-reads CurrentDir. Git badges come from the cache when it
+// belongs to this directory and are refreshed asynchronously: `git status`
+// can take seconds in a large repository and must not stall navigation.
+func (m *Model) ReloadDirectory() error {
 	m.DiskFree = GetDiskFreeSpace(m.CurrentDir)
-	if m.CurrentDir != m.gitCacheDir {
-		m.gitCache = GetGitStatusMap(m.CurrentDir)
-		m.gitCacheDir = m.CurrentDir
+	var status map[string]string
+	if m.gitCacheDir == m.CurrentDir {
+		status = m.gitCache
 	}
-	entries, err := ReadDirEntries(m.CurrentDir, m.ShowHidden, m.SortKey, m.SortAsc, m.gitCache)
+	m.gitSeq++
+	m.gitWant = true
+
+	entries, err := ReadDirEntries(m.CurrentDir, m.ShowHidden, m.SortKey, m.SortAsc, status)
 	if err != nil {
-		m.StatusMessage = fmt.Sprintf("❌ 디렉터리 읽기 오류: %v", err)
-		m.StatusExpiry = time.Now().Add(3 * time.Second)
+		m.setStatus(fmt.Sprintf("❌ 디렉터리 읽기 오류: %v", err), 3*time.Second)
 		entries = []FileEntry{}
 	}
 
 	m.allEntries = entries
 	m.applyFilter()
+	return err
+}
+
+// chdir moves to dir, staying put (with an error message) when it cannot be
+// read, and resets per-directory state such as the name filter.
+func (m *Model) chdir(dir string) bool {
+	st, err := os.Stat(dir)
+	if err != nil || !st.IsDir() {
+		if err == nil {
+			err = fmt.Errorf("디렉터리가 아닙니다")
+		}
+		m.setStatus(fmt.Sprintf("❌ 이동 실패: %v", err), 3*time.Second)
+		return false
+	}
+	if _, err := os.ReadDir(dir); err != nil {
+		m.setStatus(fmt.Sprintf("❌ 이동 실패: %v", err), 3*time.Second)
+		return false
+	}
+	m.CurrentDir = dir
+	m.Cursor = 0
+	m.ScrollOffset = 0
+	m.FilterQuery = ""
+	m.Searching = false
+	m.SearchInput.Reset()
+	m.ReloadDirectory()
+	return true
+}
+
+// goParent moves up one level and places the cursor on the directory we
+// came from.
+func (m *Model) goParent() {
+	parent := filepath.Dir(m.CurrentDir)
+	if parent == m.CurrentDir {
+		return
+	}
+	oldName := filepath.Base(m.CurrentDir)
+	if m.chdir(parent) {
+		m.selectName(oldName)
+	}
+}
+
+// selectName puts the cursor on the entry called name, if present.
+func (m *Model) selectName(name string) {
+	for i, e := range m.Entries {
+		if e.Name == name {
+			m.Cursor = i
+			break
+		}
+	}
+	m.AdjustScroll()
+	m.UpdatePreview()
+}
+
+// applyGitStatus stamps a freshly computed git status map onto the listing.
+func (m *Model) applyGitStatus(status map[string]string) {
+	for i := range m.allEntries {
+		m.allEntries[i].GitStatus = status[m.allEntries[i].Name]
+	}
+	for i := range m.Entries {
+		if m.Entries[i].Name != ".." {
+			m.Entries[i].GitStatus = status[m.Entries[i].Name]
+		}
+	}
+}
+
+func (m *Model) toggleMark(e FileEntry) {
+	if _, ok := m.Marked[e.Path]; ok {
+		delete(m.Marked, e.Path)
+		return
+	}
+	size := e.Size
+	if e.IsDir {
+		size = 0
+	}
+	m.Marked[e.Path] = size
+}
+
+func (m *Model) clearMarks() { m.Marked = make(map[string]int64) }
+
+// targets returns the marked paths, or the highlighted entry when nothing is
+// marked. ".." is never a target.
+func (m Model) targets() []string {
+	targets := make([]string, 0, len(m.Marked))
+	for p := range m.Marked {
+		targets = append(targets, p)
+	}
+	if len(targets) == 0 {
+		if e := m.cursorEntry(); e != nil && e.Name != ".." {
+			targets = append(targets, e.Path)
+		}
+	}
+	sort.Strings(targets)
+	return targets
+}
+
+// cursorEntry returns the highlighted entry, or nil when the list is empty.
+func (m Model) cursorEntry() *FileEntry {
+	if m.Cursor < 0 || m.Cursor >= len(m.Entries) {
+		return nil
+	}
+	return &m.Entries[m.Cursor]
 }
 
 // applyFilter updates the visible entries without touching the filesystem.
@@ -188,7 +315,7 @@ func (m *Model) applyFilter() {
 	if m.FilterQuery != "" {
 		q := strings.ToLower(m.FilterQuery)
 		for _, e := range m.allEntries {
-			if strings.Contains(strings.ToLower(e.Name), q) {
+			if strings.Contains(e.lowerName, q) {
 				filtered = append(filtered, e)
 			}
 		}
@@ -200,12 +327,13 @@ func (m *Model) applyFilter() {
 	parent := filepath.Dir(m.CurrentDir)
 	if parent != m.CurrentDir {
 		parentEntry := FileEntry{
-			Name:  "..",
-			Path:  parent,
-			IsDir: true,
-			Ext:   "",
-			Icon:  "📁 ",
-			Mode:  0755,
+			Name:    "..",
+			Display: "..",
+			Path:    parent,
+			IsDir:   true,
+			Ext:     "",
+			Icon:    "📁 ",
+			Mode:    0755,
 		}
 		filtered = append([]FileEntry{parentEntry}, filtered...)
 	}
@@ -265,17 +393,99 @@ func (m *Model) UpdatePreview() {
 		maxWidth = 10
 	}
 
+	m.previewSeq++
+	m.archiveWant = nil
 	cacheKey := fmt.Sprintf("%s:%d:%d:%d:%d", entry.Path, entry.Size, entry.ModTime.UnixNano(), maxLines, maxWidth)
 	if preview, ok := m.previewCache[cacheKey]; ok {
 		m.PreviewContent = preview
 		return
 	}
-	preview := GeneratePreview(entry, maxLines, maxWidth)
-	if len(m.previewCache) >= 64 {
+	if !entry.IsDir && canListArchive(entry.Name) {
+		// Listing a compressed archive can take seconds: do it off the
+		// key-handling path and show a placeholder meanwhile.
+		m.PreviewContent = "📦 압축 파일 목록을 읽는 중..."
+		m.archiveWant = &archivePreviewRequest{seq: m.previewSeq, key: cacheKey, path: entry.Path, maxLines: maxLines, maxWidth: maxWidth}
+		return
+	}
+	m.storePreview(cacheKey, GeneratePreview(entry, maxLines, maxWidth))
+}
+
+func (m *Model) storePreview(key, preview string) {
+	if m.previewCache == nil || len(m.previewCache) >= 64 {
 		m.previewCache = make(map[string]string)
 	}
-	m.previewCache[cacheKey] = preview
+	m.previewCache[key] = preview
 	m.PreviewContent = preview
+}
+
+type archivePreviewRequest struct {
+	seq                int
+	key, path          string
+	maxLines, maxWidth int
+}
+
+type archivePreviewMsg struct {
+	seq     int
+	key     string
+	content string
+}
+
+type gitStatusMsg struct {
+	seq    int
+	dir    string
+	status map[string]string
+}
+
+// execDoneMsg reports that an external program run via tea.ExecProcess
+// (editor, pager, AI tool, history command) has exited.
+type execDoneMsg struct {
+	what string
+	err  error
+}
+
+// fileOpDoneMsg reports the outcome of a background copy/delete/extract.
+type fileOpDoneMsg struct{ status string }
+
+func gitStatusCmd(seq int, dir string) tea.Cmd {
+	return func() tea.Msg {
+		return gitStatusMsg{seq: seq, dir: dir, status: GetGitStatusMap(dir)}
+	}
+}
+
+func archivePreviewCmd(r archivePreviewRequest) tea.Cmd {
+	return func() tea.Msg {
+		return archivePreviewMsg{seq: r.seq, key: r.key, content: previewArchive(r.path, r.maxLines, r.maxWidth)}
+	}
+}
+
+// execCmd hands the terminal to c and reports back when it exits, so the
+// listing is refreshed (the program may have changed files) and launch
+// failures (e.g. a misspelt $EDITOR) are shown instead of silently ignored.
+func execCmd(c *exec.Cmd, what string) tea.Cmd {
+	return tea.ExecProcess(c, func(err error) tea.Msg { return execDoneMsg{what: what, err: err} })
+}
+
+// runFileOp runs a slow filesystem operation in the background; large copies
+// or deletes would otherwise freeze the whole UI until they finished.
+func (m Model) runFileOp(progress string, fn func() string) (Model, tea.Cmd) {
+	m.busyOps++
+	m.setStatus(progress, time.Hour)
+	return m, func() tea.Msg { return fileOpDoneMsg{status: fn()} }
+}
+
+// pendingCmds turns work requested during Update (git refresh, archive
+// listing) into commands.
+func (m *Model) pendingCmds() []tea.Cmd {
+	var cmds []tea.Cmd
+	if m.gitWant {
+		m.gitWant = false
+		cmds = append(cmds, gitStatusCmd(m.gitSeq, m.CurrentDir))
+	}
+	if m.archiveWant != nil {
+		cmds = append(cmds, archivePreviewCmd(*m.archiveWant))
+		m.archiveWant = nil
+	}
+	return cmds
 }
 
 // terminalDimensions returns the usable content size inside the right panel.
@@ -304,9 +514,9 @@ func (m Model) startTerminal() (tea.Model, tea.Cmd) {
 		m.Terminal = NewTerminalManager()
 	}
 	m.RightPanel = RightPanelTerminal
+	m.ShowPreview = true // the right pane is only drawn while it is enabled
 	m.Focus = FocusTerminal
-	m.StatusMessage = fmt.Sprintf("⌨️ 터미널 시작: %s", m.CurrentDir)
-	m.StatusExpiry = time.Now().Add(2 * time.Second)
+	m.setStatus(fmt.Sprintf("⌨️ 터미널 시작: %s", displayPath(m.CurrentDir)), 2*time.Second)
 	return m, m.Terminal.StartShell(m.CurrentDir, width, height)
 }
 
@@ -315,10 +525,29 @@ func isEscKey(msg tea.KeyMsg) bool {
 }
 
 func (m Model) Init() tea.Cmd {
-	return textinput.Blink
+	cmds := []tea.Cmd{textinput.Blink, gitStatusCmd(m.gitSeq, m.CurrentDir)}
+	if m.archiveWant != nil {
+		cmds = append(cmds, archivePreviewCmd(*m.archiveWant))
+	}
+	return tea.Batch(cmds...)
 }
 
+// Update dispatches msg and then launches any background work the handler
+// requested (see pendingCmds).
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	nm, ok := next.(Model)
+	if !ok {
+		return next, cmd
+	}
+	extra := nm.pendingCmds()
+	if len(extra) == 0 {
+		return nm, cmd
+	}
+	return nm, tea.Batch(append(extra, cmd)...)
+}
+
+func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 
 	switch msg := msg.(type) {
@@ -327,11 +556,52 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.Height = msg.Height
 		m.AdjustScroll()
 		m.UpdatePreview()
-		if m.Terminal != nil {
-			if width, height, ok := m.terminalDimensions(); ok {
+		if width, height, ok := m.terminalDimensions(); ok {
+			if m.Terminal != nil {
 				m.Terminal.Resize(width, height)
 			}
+		} else if m.Focus == FocusTerminal {
+			// The terminal pane is hidden below the wide layout; don't keep
+			// sending keystrokes to a shell the user can no longer see.
+			m.Focus = FocusFileList
 		}
+		return m, nil
+
+	case gitStatusMsg:
+		if msg.seq == m.gitSeq && msg.dir == m.CurrentDir {
+			m.gitCache, m.gitCacheDir = msg.status, msg.dir
+			m.applyGitStatus(msg.status)
+		}
+		return m, nil
+
+	case archivePreviewMsg:
+		if m.previewCache == nil || len(m.previewCache) >= 64 {
+			m.previewCache = make(map[string]string)
+		}
+		m.previewCache[msg.key] = msg.content
+		if msg.seq == m.previewSeq {
+			m.PreviewContent = msg.content
+		}
+		return m, nil
+
+	case execDoneMsg:
+		m.ReloadDirectory()
+		if msg.err != nil {
+			var exitErr *exec.ExitError
+			if errors.As(msg.err, &exitErr) {
+				m.setStatus(fmt.Sprintf("⚠️ %s 종료 코드 %d", msg.what, exitErr.ExitCode()), 3*time.Second)
+			} else {
+				m.setStatus(fmt.Sprintf("❌ %s 실행 실패: %v", msg.what, msg.err), 4*time.Second)
+			}
+		}
+		return m, nil
+
+	case fileOpDoneMsg:
+		if m.busyOps > 0 {
+			m.busyOps--
+		}
+		m.setStatus(msg.status, 3*time.Second)
+		m.ReloadDirectory()
 		return m, nil
 
 	case ptyDataMsg:
@@ -342,6 +612,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case findResultMsg:
+		if msg.seq != m.searchSeq || m.ActiveModal != ModalFind {
+			return m, nil
+		}
 		m.SearchLoading = false
 		if msg.err != nil {
 			m.SearchErr = msg.err.Error()
@@ -353,6 +626,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case grepResultMsg:
+		if msg.seq != m.searchSeq || m.ActiveModal != ModalGrep {
+			return m, nil
+		}
 		m.SearchLoading = false
 		if msg.err != nil {
 			m.SearchErr = msg.err.Error()
@@ -364,6 +640,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case duResultMsg:
+		if msg.seq != m.duSeq {
+			return m, nil
+		}
 		m.DiskUsageLoading = false
 		if msg.err != nil {
 			m.DiskUsageErr = msg.err.Error()
@@ -378,6 +657,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "ctrl+o", "alt+left":
 				m.Focus = FocusFileList
 				return m, nil
+			case "ctrl+p":
+				m.Focus = FocusFileList
+				m.RightPanel = RightPanelPreview
+				m.UpdatePreview()
+				return m, nil
 			case "ctrl+t":
 				return m.startTerminal()
 			default:
@@ -391,8 +675,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Modal handling: instant 1-key Escape cancellation for ALL modals
 		if m.ActiveModal != ModalNone {
 			if isEscKey(msg) {
+				if m.ActiveModal == ModalTheme {
+					m.Theme = m.themeBeforeModal // cancel the live preview
+				}
 				m.ActiveModal = ModalNone
 				m.SearchResultsPhase = false
+				m.SearchLoading = false
+				m.DiskUsageLoading = false
+				return m, nil
+			}
+
+			// Read-only info screens close on any key, as they say they do.
+			if m.ActiveModal == ModalHelp || m.ActiveModal == ModalInfo {
+				m.ActiveModal = ModalNone
 				return m, nil
 			}
 
@@ -493,10 +788,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						}
 						m.SearchLoading = true
 						m.SearchErr = ""
+						m.searchSeq++
 						if m.ActiveModal == ModalFind {
-							return m, runFindCmd(m.CurrentDir, query)
+							return m, runFindCmd(m.searchSeq, m.CurrentDir, query)
 						}
-						return m, runGrepCmd(m.CurrentDir, query)
+						return m, runGrepCmd(m.searchSeq, m.CurrentDir, query)
 					}
 					return m.handleModalSubmit()
 				case "up":
@@ -556,37 +852,43 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			case "a", "A":
 				if m.ActiveModal == ModalBookmarks {
-					newBm := Bookmark{
-						Name:     fmt.Sprintf("📁 %s", filepath.Base(m.CurrentDir)),
-						Path:     m.CurrentDir,
-						Shortcut: fmt.Sprintf("%d", len(m.Bookmarks)+1),
+					for _, bm := range m.Bookmarks {
+						if bm.Path == m.CurrentDir {
+							m.setStatus("⭐ 이미 북마크에 있는 디렉터리입니다.", 2*time.Second)
+							return m, nil
+						}
 					}
-					m.Bookmarks = append(m.Bookmarks, newBm)
+					// Copy before appending so the slice handed to other
+					// Model values is never mutated in place.
+					bms := append(append([]Bookmark{}, m.Bookmarks...), Bookmark{
+						Name: fmt.Sprintf("📁 %s", filepath.Base(m.CurrentDir)),
+						Path: m.CurrentDir,
+					})
+					renumberBookmarks(bms)
+					m.Bookmarks = bms
 					SaveBookmarks(m.Bookmarks)
-					m.StatusMessage = "⭐ 현재 디렉터리가 북마크에 추가되었습니다."
-					m.StatusExpiry = time.Now().Add(2 * time.Second)
+					m.setStatus("⭐ 현재 디렉터리가 북마크에 추가되었습니다.", 2*time.Second)
 					return m, nil
 				}
 			case "d", "D":
-				if m.ActiveModal == ModalBookmarks && len(m.Bookmarks) > 0 {
-					m.Bookmarks = append(m.Bookmarks[:m.SelectedBookmarkIdx], m.Bookmarks[m.SelectedBookmarkIdx+1:]...)
+				if m.ActiveModal == ModalBookmarks && m.SelectedBookmarkIdx < len(m.Bookmarks) {
+					idx := m.SelectedBookmarkIdx
+					bms := append(append([]Bookmark{}, m.Bookmarks[:idx]...), m.Bookmarks[idx+1:]...)
+					renumberBookmarks(bms)
+					m.Bookmarks = bms
 					if m.SelectedBookmarkIdx >= len(m.Bookmarks) && m.SelectedBookmarkIdx > 0 {
 						m.SelectedBookmarkIdx = len(m.Bookmarks) - 1
 					}
 					SaveBookmarks(m.Bookmarks)
-					m.StatusMessage = "🗑️ 북마크가 삭제되었습니다."
-					m.StatusExpiry = time.Now().Add(2 * time.Second)
+					m.setStatus("🗑️ 북마크가 삭제되었습니다.", 2*time.Second)
 					return m, nil
 				}
 			case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 				if m.ActiveModal == ModalBookmarks {
 					idx := int(msg.String()[0] - '1')
 					if idx >= 0 && idx < len(m.Bookmarks) {
-						m.CurrentDir = m.Bookmarks[idx].Path
-						m.Cursor = 0
-						m.FilterQuery = ""
 						m.ActiveModal = ModalNone
-						m.ReloadDirectory()
+						m.chdir(expandPath(m.Bookmarks[idx].Path, m.CurrentDir))
 						return m, nil
 					}
 				}
@@ -626,22 +928,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if len(m.Marked) > 0 {
-				m.Marked = make(map[string]bool)
-				m.StatusMessage = "선택 해제됨"
-				m.StatusExpiry = time.Now().Add(1500 * time.Millisecond)
+				m.clearMarks()
+				m.setStatus("선택 해제됨", 1500*time.Millisecond)
 				return m, nil
 			}
-			if m.Terminal != nil {
-				m.Terminal.Close()
-			}
-			m.SaveExitDir()
+			// main() closes the terminal and saves the exit directory once
+			// the program has stopped.
 			return m, tea.Quit
 		}
 
 		switch msg.String() {
 		case "ctrl+o":
-			if m.Terminal != nil && m.Terminal.IsConnected() && m.Width >= 96 {
+			if _, _, ok := m.terminalDimensions(); ok && m.Terminal != nil && m.Terminal.IsConnected() {
 				m.RightPanel = RightPanelTerminal
+				m.ShowPreview = true
 				m.Focus = FocusTerminal
 				return m, nil
 			}
@@ -658,10 +958,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.StatusExpiry = time.Now().Add(2 * time.Second)
 
 		case "q", "f10":
-			if m.Terminal != nil {
-				m.Terminal.Close()
-			}
-			m.SaveExitDir()
 			return m, tea.Quit
 
 		case "up", "k":
@@ -718,40 +1014,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.UpdatePreview()
 
 		case "enter", "l", "right":
-			if len(m.Entries) > 0 {
-				entry := m.Entries[m.Cursor]
-				if entry.IsDir {
-					m.CurrentDir = entry.Path
-					m.Cursor = 0
-					m.FilterQuery = ""
-					m.ReloadDirectory()
+			if entry := m.cursorEntry(); entry != nil {
+				if entry.Name == ".." {
+					m.goParent()
+				} else if entry.IsDir {
+					m.chdir(entry.Path)
+				} else if canExtract(entry.Name) {
+					return m.openExtractModal(*entry)
 				} else {
-					if isArchiveExt(entry.Ext) {
-						m.ActiveModal = ModalArchiveExtract
-						folderName := strings.TrimSuffix(entry.Name, entry.Ext)
-						if strings.HasSuffix(strings.ToLower(entry.Name), ".tar.gz") {
-							folderName = strings.TrimSuffix(entry.Name, ".tar.gz")
-						} else if strings.HasSuffix(strings.ToLower(entry.Name), ".tar.xz") {
-							folderName = strings.TrimSuffix(entry.Name, ".tar.xz")
-						}
-						m.ModalInput.SetValue(folderName)
-						m.ModalInput.Focus()
-						return m, textinput.Blink
-					}
-					if BinaryExtensions[strings.ToLower(entry.Ext)] || isBinaryFile(entry.Path) {
-						m.StatusMessage = fmt.Sprintf("ℹ️ 바이너리/미디어 파일은 vi로 편집할 수 없습니다 (%s)", entry.Name)
-						m.StatusExpiry = time.Now().Add(2 * time.Second)
-						return m, nil
-					}
-					// Open in vim / $EDITOR
-					editor := os.Getenv("EDITOR")
-					if editor == "" {
-						editor = "vim"
-					}
-					c := exec.Command(editor, entry.Path)
-					return m, tea.ExecProcess(c, func(err error) tea.Msg {
-						return nil
-					})
+					return m.openInEditor(*entry)
 				}
 			}
 
@@ -762,6 +1033,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "T":
 			m.ActiveModal = ModalTheme
+			m.themeBeforeModal = m.Theme
 			m.ThemeList = GetThemeList()
 			for i, t := range m.ThemeList {
 				if t == m.Theme.Name {
@@ -771,56 +1043,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "X":
-			if len(m.Entries) > 0 && isArchiveExt(m.Entries[m.Cursor].Ext) {
-				entry := m.Entries[m.Cursor]
-				m.ActiveModal = ModalArchiveExtract
-				folderName := strings.TrimSuffix(entry.Name, entry.Ext)
-				if strings.HasSuffix(strings.ToLower(entry.Name), ".tar.gz") {
-					folderName = strings.TrimSuffix(entry.Name, ".tar.gz")
-				} else if strings.HasSuffix(strings.ToLower(entry.Name), ".tar.xz") {
-					folderName = strings.TrimSuffix(entry.Name, ".tar.xz")
-				}
-				m.ModalInput.SetValue(folderName)
-				m.ModalInput.Focus()
-				return m, textinput.Blink
+			if entry := m.cursorEntry(); entry != nil && !entry.IsDir && canExtract(entry.Name) {
+				return m.openExtractModal(*entry)
 			}
 
 		case "~":
 			home, err := os.UserHomeDir()
-			if err == nil && m.CurrentDir != home {
-				m.CurrentDir = home
-				m.Cursor = 0
-				m.FilterQuery = ""
-				m.ReloadDirectory()
-				m.StatusMessage = "🏠 홈 디렉터리로 이동 (~)"
-				m.StatusExpiry = time.Now().Add(2 * time.Second)
+			if err == nil && m.CurrentDir != home && m.chdir(home) {
+				m.setStatus("🏠 홈 디렉터리로 이동 (~)", 2*time.Second)
 			}
 
 		case "backspace", "left", "h":
-			parent := filepath.Dir(m.CurrentDir)
-			if parent != m.CurrentDir {
-				oldName := filepath.Base(m.CurrentDir)
-				m.CurrentDir = parent
-				m.ReloadDirectory()
-				for i, e := range m.Entries {
-					if e.Name == oldName {
-						m.Cursor = i
-						break
-					}
-				}
-				m.AdjustScroll()
-				m.UpdatePreview()
-			}
+			m.goParent()
 
 		case " ":
-			if len(m.Entries) > 0 {
-				entry := m.Entries[m.Cursor]
+			if entry := m.cursorEntry(); entry != nil {
 				if entry.Name != ".." {
-					if m.Marked[entry.Path] {
-						delete(m.Marked, entry.Path)
-					} else {
-						m.Marked[entry.Path] = true
-					}
+					m.toggleMark(*entry)
 					if m.Cursor < len(m.Entries)-1 {
 						m.Cursor++
 						m.AdjustScroll()
@@ -876,20 +1115,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "t":
 			// Open tmux session manager
 			if tPath, err := exec.LookPath("t"); err == nil {
-				c := exec.Command(tPath)
-				return m, tea.ExecProcess(c, func(err error) tea.Msg {
-					return nil
-				})
+				return m, execCmd(exec.Command(tPath), "t")
 			}
 			// Fallback: look relative to this binary (e.g. ../t/t-native)
 			if exePath, err := os.Executable(); err == nil {
 				for _, rel := range []string{"t-native", filepath.Join("..", "t", "t-native")} {
 					tBin := filepath.Join(filepath.Dir(exePath), rel)
 					if _, err := os.Stat(tBin); err == nil {
-						c := exec.Command(tBin)
-						return m, tea.ExecProcess(c, func(err error) tea.Msg {
-							return nil
-						})
+						return m, execCmd(exec.Command(tBin), "t")
 					}
 				}
 			}
@@ -905,38 +1138,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "f3", "v":
-			if len(m.Entries) > 0 && !m.Entries[m.Cursor].IsDir {
-				entry := m.Entries[m.Cursor]
-				pager := os.Getenv("PAGER")
-				if pager == "" {
-					pager = "less"
-				}
-				c := exec.Command(pager, entry.Path)
-				return m, tea.ExecProcess(c, func(err error) tea.Msg {
-					return nil
-				})
+			if entry := m.cursorEntry(); entry != nil && !entry.IsDir {
+				prog, args := splitCommand(os.Getenv("PAGER"), "less")
+				c := exec.Command(prog, append(args, "--", entry.Path)...)
+				return m, execCmd(c, prog)
 			}
 
 		case "f4", "e":
-			if len(m.Entries) > 0 && !m.Entries[m.Cursor].IsDir {
-				entry := m.Entries[m.Cursor]
-				if BinaryExtensions[strings.ToLower(entry.Ext)] || isBinaryFile(entry.Path) {
-					m.StatusMessage = fmt.Sprintf("ℹ️ 바이너리/미디어 파일은 vi로 편집할 수 없습니다 (%s)", entry.Name)
-					m.StatusExpiry = time.Now().Add(2 * time.Second)
-					return m, nil
-				}
-				editor := os.Getenv("EDITOR")
-				if editor == "" {
-					editor = "vim"
-				}
-				c := exec.Command(editor, entry.Path)
-				return m, tea.ExecProcess(c, func(err error) tea.Msg {
-					return nil
-				})
+			if entry := m.cursorEntry(); entry != nil && !entry.IsDir {
+				return m.openInEditor(*entry)
 			}
 
 		case "f5", "c":
-			if len(m.Marked) > 0 || (len(m.Entries) > 0 && m.Entries[m.Cursor].Name != "..") {
+			if len(m.targets()) > 0 {
 				m.ActiveModal = ModalCopy
 				m.ModalInput.SetValue(m.CurrentDir)
 				m.ModalInput.Focus()
@@ -951,15 +1165,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, textinput.Blink
 
 		case "f6", "r":
-			if len(m.Entries) > 0 && m.Entries[m.Cursor].Name != ".." {
+			if entry := m.cursorEntry(); entry != nil && entry.Name != ".." {
 				m.ActiveModal = ModalRename
-				m.ModalInput.SetValue(m.Entries[m.Cursor].Name)
+				m.ModalInput.SetValue(entry.Name)
+				m.ModalInput.CursorEnd()
 				m.ModalInput.Focus()
 				return m, textinput.Blink
 			}
 
 		case "f8", "x", "delete":
-			if len(m.Marked) > 0 || (len(m.Entries) > 0 && m.Entries[m.Cursor].Name != "..") {
+			if len(m.targets()) > 0 {
 				m.ActiveModal = ModalDelete
 				m.DeleteSafeMode = true
 			}
@@ -1002,7 +1217,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.DiskUsageErr = ""
 			m.DiskUsageEntries = nil
 			m.SelectedDUIdx = 0
-			return m, runDiskUsageCmd(m.CurrentDir)
+			m.duSeq++
+			return m, runDiskUsageCmd(m.duSeq, m.CurrentDir)
 
 		case "H":
 			m.ActiveModal = ModalHistory
@@ -1044,271 +1260,293 @@ func (m *Model) jumpToPath(p string) {
 	}
 	st, err := os.Stat(abs)
 	if err != nil {
+		m.setStatus(fmt.Sprintf("❌ 이동 실패: %v", err), 3*time.Second)
 		return
 	}
 	if st.IsDir() {
-		m.CurrentDir = abs
-		m.Cursor = 0
-		m.FilterQuery = ""
-		m.ReloadDirectory()
+		m.chdir(abs)
 		return
 	}
-	m.CurrentDir = filepath.Dir(abs)
-	m.FilterQuery = ""
-	m.ReloadDirectory()
-	base := filepath.Base(abs)
-	for i, e := range m.Entries {
-		if e.Name == base {
-			m.Cursor = i
-			break
-		}
+	if m.chdir(filepath.Dir(abs)) {
+		m.selectName(filepath.Base(abs))
 	}
-	m.AdjustScroll()
-	m.UpdatePreview()
+}
+
+func (m Model) openExtractModal(entry FileEntry) (tea.Model, tea.Cmd) {
+	m.ActiveModal = ModalArchiveExtract
+	m.ModalInput.Reset()
+	m.ModalInput.SetValue(archiveBaseName(entry.Name))
+	m.ModalInput.CursorEnd()
+	m.ModalInput.Focus()
+	return m, textinput.Blink
+}
+
+func (m Model) openInEditor(entry FileEntry) (tea.Model, tea.Cmd) {
+	if BinaryExtensions[strings.ToLower(entry.Ext)] || isBinaryFile(entry.Path) {
+		m.setStatus(fmt.Sprintf("ℹ️ 바이너리/미디어 파일은 편집기로 열 수 없습니다 (%s)", entry.Display), 2*time.Second)
+		return m, nil
+	}
+	// $EDITOR may carry arguments ("code -w", "nvim -p"); "--" keeps a file
+	// named like an option from being parsed as one.
+	prog, args := splitCommand(os.Getenv("EDITOR"), "vim")
+	c := exec.Command(prog, append(args, "--", entry.Path)...)
+	c.Dir = m.CurrentDir
+	return m, execCmd(c, prog)
+}
+
+// buildAICommand renders an AI tool's command line. Every value inserted into
+// the shell string — prompt, file names, directory — is shell-quoted: they are
+// user/filesystem controlled, and a file named `x;rm -rf ~` or a prompt
+// containing `$(…)` must reach the tool as text, never run as shell code.
+func buildAICommand(template, prompt string, files []string, dir string) string {
+	quotedFiles := make([]string, len(files))
+	for i, f := range files {
+		quotedFiles[i] = shellQuote(f)
+	}
+	if strings.Contains(template, "{prompt}") || strings.Contains(template, "{file}") || strings.Contains(template, "{dir}") {
+		return strings.NewReplacer(
+			"{prompt}", shellQuote(prompt),
+			"{file}", strings.Join(quotedFiles, " "),
+			"{dir}", shellQuote(dir),
+		).Replace(template)
+	}
+	if prompt == "" {
+		return template
+	}
+	if len(files) > 0 {
+		prompt = fmt.Sprintf("[%s] %s", strings.Join(files, " "), prompt)
+	}
+	return template + " " + shellQuote(prompt)
+}
+
+func userShell() string {
+	if shell := os.Getenv("SHELL"); shell != "" {
+		return shell
+	}
+	return "/bin/sh"
 }
 
 func (m Model) handleModalSubmit() (tea.Model, tea.Cmd) {
-	switch m.ActiveModal {
+	modal := m.ActiveModal
+	m.ActiveModal = ModalNone
+
+	switch modal {
 	case ModalMkdir:
 		name := strings.TrimSpace(m.ModalInput.Value())
 		if name != "" {
-			err := os.MkdirAll(filepath.Join(m.CurrentDir, name), 0755)
-			if err != nil {
-				m.StatusMessage = fmt.Sprintf("❌ 폴더 생성 실패: %v", err)
+			path := expandPath(name, m.CurrentDir)
+			if err := os.MkdirAll(path, 0755); err != nil {
+				m.setStatus(fmt.Sprintf("❌ 폴더 생성 실패: %v", err), 3*time.Second)
 			} else {
-				m.StatusMessage = fmt.Sprintf("✅ 폴더 생성: %s", name)
+				m.setStatus(fmt.Sprintf("✅ 폴더 생성: %s", sanitizeDisplay(name)), 2*time.Second)
 			}
-			m.StatusExpiry = time.Now().Add(2 * time.Second)
 			m.ReloadDirectory()
+			if filepath.Dir(path) == m.CurrentDir {
+				m.selectName(filepath.Base(path))
+			}
 		}
-		m.ActiveModal = ModalNone
 
 	case ModalRename:
 		newName := strings.TrimSpace(m.ModalInput.Value())
-		if newName != "" && len(m.Entries) > 0 {
-			oldPath := m.Entries[m.Cursor].Path
-			newPath := filepath.Join(m.CurrentDir, newName)
-			err := os.Rename(oldPath, newPath)
-			if err != nil {
-				m.StatusMessage = fmt.Sprintf("❌ 이름 변경 실패: %v", err)
-			} else {
-				m.StatusMessage = fmt.Sprintf("✅ 이름 변경: %s", newName)
-			}
-			m.StatusExpiry = time.Now().Add(2 * time.Second)
-			m.ReloadDirectory()
+		entry := m.cursorEntry()
+		if newName == "" || entry == nil || entry.Name == ".." || newName == entry.Name {
+			break
 		}
-		m.ActiveModal = ModalNone
+		oldPath := entry.Path
+		newPath := expandPath(newName, m.CurrentDir)
+		if strings.HasSuffix(newName, "/") {
+			// "dir/" target: move into that directory, keeping the name.
+			if st, err := os.Stat(newPath); err == nil && st.IsDir() {
+				newPath = filepath.Join(newPath, entry.Name)
+			}
+		}
+		// os.Rename silently replaces an existing file; refuse instead
+		// (a case-only rename of the same file is still allowed).
+		if st, err := os.Lstat(newPath); err == nil {
+			if oldSt, oerr := os.Lstat(oldPath); oerr != nil || !os.SameFile(st, oldSt) {
+				m.setStatus(fmt.Sprintf("❌ 이미 존재합니다: %s", sanitizeDisplay(displayPath(newPath))), 3*time.Second)
+				break
+			}
+		}
+		if err := os.Rename(oldPath, newPath); err != nil {
+			m.setStatus(fmt.Sprintf("❌ 이름 변경 실패: %v", err), 3*time.Second)
+			break
+		}
+		if oldSize, marked := m.Marked[oldPath]; marked {
+			delete(m.Marked, oldPath)
+			m.Marked[newPath] = oldSize
+		}
+		m.setStatus(fmt.Sprintf("✅ 이름 변경: %s", sanitizeDisplay(newName)), 2*time.Second)
+		m.ReloadDirectory()
+		if filepath.Dir(newPath) == m.CurrentDir {
+			m.selectName(filepath.Base(newPath))
+		}
 
 	case ModalBookmarks:
-		if len(m.Bookmarks) > 0 && m.SelectedBookmarkIdx < len(m.Bookmarks) {
-			m.CurrentDir = m.Bookmarks[m.SelectedBookmarkIdx].Path
-			m.Cursor = 0
-			m.FilterQuery = ""
-			m.ActiveModal = ModalNone
-			m.ReloadDirectory()
-			return m, nil
+		if m.SelectedBookmarkIdx < len(m.Bookmarks) {
+			m.chdir(expandPath(m.Bookmarks[m.SelectedBookmarkIdx].Path, m.CurrentDir))
 		}
-		m.ActiveModal = ModalNone
 
 	case ModalTheme:
-		m.ActiveModal = ModalNone
-		m.StatusMessage = fmt.Sprintf("🎨 테마 적용: %s", m.Theme.Name)
-		m.StatusExpiry = time.Now().Add(2 * time.Second)
+		m.setStatus(fmt.Sprintf("🎨 테마 적용: %s", m.Theme.Name), 2*time.Second)
 
 	case ModalArchiveExtract:
-		if len(m.Entries) > 0 && m.Cursor < len(m.Entries) {
-			archivePath := m.Entries[m.Cursor].Path
-			destDirName := strings.TrimSpace(m.ModalInput.Value())
-			if destDirName == "" {
-				destDirName = "."
-			}
-			targetDest := filepath.Join(m.CurrentDir, destDirName)
-			err := ExtractArchive(archivePath, targetDest)
-			if err != nil {
-				m.StatusMessage = fmt.Sprintf("❌ 압축 해제 실패: %v", err)
-			} else {
-				m.StatusMessage = fmt.Sprintf("✅ 압축 해제 완료: %s", destDirName)
-			}
-			m.StatusExpiry = time.Now().Add(3 * time.Second)
-			m.ActiveModal = ModalNone
-			m.ReloadDirectory()
-			return m, nil
+		entry := m.cursorEntry()
+		if entry == nil || entry.IsDir || !canExtract(entry.Name) {
+			break
 		}
-		m.ActiveModal = ModalNone
+		archivePath := entry.Path
+		destDirName := strings.TrimSpace(m.ModalInput.Value())
+		if destDirName == "" {
+			destDirName = "."
+		}
+		targetDest := expandPath(destDirName, m.CurrentDir)
+		shown := sanitizeDisplay(destDirName)
+		return m.runFileOp("⏳ 압축 해제 중...", func() string {
+			if err := ExtractArchive(archivePath, targetDest); err != nil {
+				return fmt.Sprintf("❌ 압축 해제 실패: %v", err)
+			}
+			return fmt.Sprintf("✅ 압축 해제 완료: %s", shown)
+		})
 
 	case ModalDelete:
-		targets := make([]string, 0)
-		for p := range m.Marked {
-			targets = append(targets, p)
+		targets := m.targets()
+		if len(targets) == 0 {
+			break
 		}
-		if len(targets) == 0 && len(m.Entries) > 0 && m.Entries[m.Cursor].Name != ".." {
-			targets = append(targets, m.Entries[m.Cursor].Path)
-		}
-
+		m.clearMarks()
 		if m.DeleteSafeMode {
-			count, err := MoveToTrash(targets)
-			if err != nil {
-				m.StatusMessage = fmt.Sprintf("❌ 휴지통 이동 실패: %v", err)
-			} else {
-				m.StatusMessage = fmt.Sprintf("🗑️ %d개 항목을 휴지통으로 안전하게 이동했습니다.", count)
-			}
-		} else {
-			count := 0
-			for _, t := range targets {
-				if err := os.RemoveAll(t); err == nil {
-					count++
+			return m.runFileOp(fmt.Sprintf("⏳ %d개 항목을 휴지통으로 이동 중...", len(targets)), func() string {
+				count, err := MoveToTrash(targets)
+				if err != nil {
+					return fmt.Sprintf("❌ 휴지통 이동 실패 (%d개 완료): %v", count, err)
 				}
-			}
-			m.StatusMessage = fmt.Sprintf("⚠️ %d개 항목 영구 삭제 완료", count)
+				return fmt.Sprintf("🗑️ %d개 항목을 휴지통으로 안전하게 이동했습니다.", count)
+			})
 		}
-		m.Marked = make(map[string]bool)
-		m.StatusExpiry = time.Now().Add(3 * time.Second)
-		m.ActiveModal = ModalNone
-		m.ReloadDirectory()
+		return m.runFileOp(fmt.Sprintf("⏳ %d개 항목 영구 삭제 중...", len(targets)), func() string {
+			count := 0
+			var firstErr error
+			for _, t := range targets {
+				if err := os.RemoveAll(t); err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
+				count++
+			}
+			if firstErr != nil {
+				return fmt.Sprintf("⚠️ %d개 삭제, %d개 실패: %v", count, len(targets)-count, firstErr)
+			}
+			return fmt.Sprintf("⚠️ %d개 항목 영구 삭제 완료", count)
+		})
 
 	case ModalAI:
-		if len(m.AITools) == 0 || m.SelectedAIIdx >= len(m.AITools) {
-			m.ActiveModal = ModalNone
-			return m, nil
+		if m.SelectedAIIdx >= len(m.AITools) {
+			break
 		}
 		tool := m.AITools[m.SelectedAIIdx]
 		prompt := strings.TrimSpace(m.ModalInput.Value())
-		m.ActiveModal = ModalNone
 
-		// Gather target files / context
-		var targetFiles []string
-		for p := range m.Marked {
+		var files []string
+		for _, p := range m.targets() {
 			rel, err := filepath.Rel(m.CurrentDir, p)
 			if err != nil {
-				rel = filepath.Base(p)
+				rel = p
 			}
-			targetFiles = append(targetFiles, rel)
-		}
-		if len(targetFiles) == 0 && len(m.Entries) > 0 && m.Cursor < len(m.Entries) && m.Entries[m.Cursor].Name != ".." {
-			targetFiles = append(targetFiles, m.Entries[m.Cursor].Name)
+			files = append(files, rel)
 		}
 
-		targetStr := strings.Join(targetFiles, " ")
-		cmdStr := tool.Command
-
-		// Placeholder support ({prompt}, {file}, {dir}) or auto-append
-		if strings.Contains(cmdStr, "{prompt}") || strings.Contains(cmdStr, "{file}") || strings.Contains(cmdStr, "{dir}") {
-			cmdStr = strings.ReplaceAll(cmdStr, "{prompt}", prompt)
-			cmdStr = strings.ReplaceAll(cmdStr, "{file}", targetStr)
-			cmdStr = strings.ReplaceAll(cmdStr, "{dir}", m.CurrentDir)
-		} else if prompt != "" {
-			escapedPrompt := strings.ReplaceAll(prompt, "'", "'\\''")
-			if targetStr != "" {
-				escapedPrompt = fmt.Sprintf("[%s] %s", targetStr, escapedPrompt)
-			}
-			cmdStr = fmt.Sprintf("%s '%s'", tool.Command, escapedPrompt)
-		}
-
-		shell := os.Getenv("SHELL")
-		if shell == "" {
-			shell = "/bin/bash"
-		}
-		c := exec.Command(shell, "-c", cmdStr)
+		c := exec.Command(userShell(), "-c", buildAICommand(tool.Command, prompt, files, m.CurrentDir))
 		c.Dir = m.CurrentDir
-		return m, tea.ExecProcess(c, func(err error) tea.Msg {
-			return nil
-		})
+		return m, execCmd(c, tool.Name)
 
 	case ModalCopy:
 		dest := strings.TrimSpace(m.ModalInput.Value())
-		if dest != "" {
-			var targets []string
-			for p := range m.Marked {
-				targets = append(targets, p)
-			}
-			if len(targets) == 0 && len(m.Entries) > 0 && m.Entries[m.Cursor].Name != ".." {
-				targets = append(targets, m.Entries[m.Cursor].Path)
-			}
-			okCount, failCount := 0, 0
-			for _, src := range targets {
-				if err := CopyPath(src, dest); err != nil {
-					failCount++
-				} else {
-					okCount++
-				}
-			}
-			if failCount > 0 {
-				m.StatusMessage = fmt.Sprintf("⚠️ 복사 완료 %d개, 실패 %d개", okCount, failCount)
-			} else {
-				m.StatusMessage = fmt.Sprintf("✅ %d개 항목 복사 완료 → %s", okCount, dest)
-			}
-			m.StatusExpiry = time.Now().Add(3 * time.Second)
-			m.Marked = make(map[string]bool)
-			m.ReloadDirectory()
+		targets := m.targets()
+		if dest == "" || len(targets) == 0 {
+			break
 		}
-		m.ActiveModal = ModalNone
+		destDir := expandPath(dest, m.CurrentDir)
+		m.clearMarks()
+		return m.runFileOp(fmt.Sprintf("⏳ %d개 항목 복사 중...", len(targets)), func() string {
+			okCount := 0
+			var firstErr error
+			for _, src := range targets {
+				if err := CopyPath(src, destDir); err != nil {
+					if firstErr == nil {
+						firstErr = fmt.Errorf("%s: %w", filepath.Base(src), err)
+					}
+					continue
+				}
+				okCount++
+			}
+			if firstErr != nil {
+				return fmt.Sprintf("⚠️ 복사 완료 %d개, 실패 %d개 (%v)", okCount, len(targets)-okCount, firstErr)
+			}
+			return fmt.Sprintf("✅ %d개 항목 복사 완료 → %s", okCount, displayPath(destDir))
+		})
 
 	case ModalHistory:
 		filtered := m.filteredHistory()
-		if len(filtered) > 0 && m.SelectedHistoryIdx < len(filtered) {
+		if m.SelectedHistoryIdx < len(filtered) {
 			cmdStr := filtered[m.SelectedHistoryIdx]
-			m.ActiveModal = ModalNone
-			shell := os.Getenv("SHELL")
-			if shell == "" {
-				shell = "/bin/bash"
-			}
 			// tea.ExecProcess hands the terminal to the child and h
 			// redraws the instant it exits — a fast command (ls, git
 			// status, ...) would flash its output and vanish before
 			// it could be read. Pause on a plain `read` (portable
 			// across bash/zsh/sh, unlike bash-only `read -p`) so the
 			// output stays on screen until the user acknowledges it.
-			// An interactive program (vim, htop, ...) still runs
-			// fully interactively — the pause only kicks in after it
-			// exits on its own.
-			wrapped := cmdStr + "; echo; echo '[Enter를 누르면 h로 돌아갑니다 / press Enter to return to h]'; read _h_ret"
-			c := exec.Command(shell, "-c", wrapped)
+			// The command runs in a subshell so an `exit` or `set -e`
+			// inside it cannot skip the pause.
+			wrapped := "(" + cmdStr + "\n); echo; echo '[Enter를 누르면 h로 돌아갑니다 / press Enter to return to h]'; read _h_ret"
+			c := exec.Command(userShell(), "-c", wrapped)
 			c.Dir = m.CurrentDir
-			return m, tea.ExecProcess(c, func(err error) tea.Msg {
-				return nil
-			})
+			return m, execCmd(c, "명령")
 		}
-		m.ActiveModal = ModalNone
 
 	case ModalDiskUsage:
-		if len(m.DiskUsageEntries) > 0 && m.SelectedDUIdx < len(m.DiskUsageEntries) {
+		if m.SelectedDUIdx < len(m.DiskUsageEntries) {
 			e := m.DiskUsageEntries[m.SelectedDUIdx]
-			if e.IsDir {
-				m.jumpToPath(e.Path)
-			}
+			m.jumpToPath(e.Path)
 		}
-		m.ActiveModal = ModalNone
 
 	case ModalFind:
-		if len(m.FindResults) > 0 && m.SelectedSearchIdx < len(m.FindResults) {
+		if m.SelectedSearchIdx < len(m.FindResults) {
 			m.jumpToPath(m.FindResults[m.SelectedSearchIdx])
 		}
-		m.ActiveModal = ModalNone
+		m.SearchResultsPhase = false
 
 	case ModalGrep:
-		if len(m.GrepResults) > 0 && m.SelectedSearchIdx < len(m.GrepResults) {
+		if m.SelectedSearchIdx < len(m.GrepResults) {
 			m.jumpToPath(m.GrepResults[m.SelectedSearchIdx].Path)
 		}
-		m.ActiveModal = ModalNone
+		m.SearchResultsPhase = false
 	}
 
-	m.ActiveModal = ModalNone
 	return m, nil
 }
 
+// SaveExitDir records the final directory for shell integration.
+//
+// The /tmp files are kept for older shell snippets that read them, but are
+// written atomically (temp file + rename): a plain WriteFile follows a symlink
+// another local user could plant at that predictable /tmp path, truncating
+// whatever file it points to.
 func (m Model) SaveExitDir() {
-	// Write to user-specific fallback
+	data := []byte(m.CurrentDir)
 	tmpDir := os.TempDir()
 	uid := os.Getenv("USER")
 	if uid == "" {
 		uid = "default"
 	}
-	_ = os.WriteFile(filepath.Join(tmpDir, fmt.Sprintf(".h_last_dir_%s", uid)), []byte(m.CurrentDir), 0600)
-	_ = os.WriteFile(filepath.Join(tmpDir, ".h_last_dir"), []byte(m.CurrentDir), 0644)
+	_ = atomicWriteFile(filepath.Join(tmpDir, fmt.Sprintf(".h_last_dir_%s", uid)), data, 0600)
+	_ = atomicWriteFile(filepath.Join(tmpDir, ".h_last_dir"), data, 0600)
 
-	// Write to session specific cwd-file
+	// Session-specific cwd-file (created by the shell wrapper via mktemp).
 	if m.CwdFile != "" {
-		_ = os.WriteFile(m.CwdFile, []byte(m.CurrentDir), 0644)
+		_ = os.WriteFile(m.CwdFile, data, 0600)
 	}
 }
 
@@ -1321,11 +1559,7 @@ func (m Model) View() string {
 	}
 
 	// 1. Top Header Bar
-	home := os.Getenv("HOME")
-	dispPath := m.CurrentDir
-	if strings.HasPrefix(dispPath, home) {
-		dispPath = "~" + strings.TrimPrefix(dispPath, home)
-	}
+	dispPath := sanitizeDisplay(displayPath(m.CurrentDir))
 	leftHeader := fmt.Sprintf("  h  ›  %s ", dispPath)
 	rightHeader := fmt.Sprintf(" %d 항목  ·  💾 %s 여유 ", len(m.Entries), m.DiskFree)
 	availHeaderW := m.Width - runewidth.StringWidth(rightHeader)
@@ -1386,12 +1620,12 @@ func (m Model) View() string {
 	if m.Searching {
 		statusLeft = fmt.Sprintf(" 🔍 %s", m.SearchInput.View())
 	} else {
+		// Sizes were captured when marking: stat-ing every marked file on
+		// every frame made rendering O(marks) syscalls.
 		markedCount := len(m.Marked)
 		var markedSize int64
-		for p := range m.Marked {
-			if st, err := os.Stat(p); err == nil && !st.IsDir() {
-				markedSize += st.Size()
-			}
+		for _, size := range m.Marked {
+			markedSize += size
 		}
 
 		statusLeft = fmt.Sprintf(" 📁 항목 %d개", len(m.Entries))
@@ -1401,7 +1635,7 @@ func (m Model) View() string {
 		if markedCount > 0 {
 			statusLeft += fmt.Sprintf(" │ 선택: %d개 (%s)", markedCount, humanize.Bytes(uint64(markedSize)))
 		}
-		if m.StatusMessage != "" && time.Now().Before(m.StatusExpiry) {
+		if m.StatusMessage != "" && (time.Now().Before(m.StatusExpiry) || m.busyOps > 0) {
 			statusLeft = " " + m.StatusMessage
 		} else {
 			statusLeft += " │ Ctrl+T:터미널 │ Ctrl+O:포커스 │ Ctrl+P:미리보기"
@@ -1492,7 +1726,7 @@ func (m Model) renderFileList(width int, listHeight int, scrollOffset int) strin
 	for i, entry := range visible {
 		realIdx := scrollOffset + i
 		isCursor := realIdx == m.Cursor
-		isMarked := m.Marked[entry.Path]
+		_, isMarked := m.Marked[entry.Path]
 
 		markChar := "  "
 		if isCursor {
@@ -1533,7 +1767,7 @@ func (m Model) renderFileList(width int, listHeight int, scrollOffset int) strin
 		if nameW < 6 {
 			nameW = 6
 		}
-		displayName := runewidth.Truncate(entry.Icon+entry.Name, nameW, "…")
+		displayName := runewidth.Truncate(entry.Icon+entry.Display, nameW, "…")
 
 		var rowStyled string
 		if isCursor {
@@ -1544,7 +1778,7 @@ func (m Model) renderFileList(width int, listHeight int, scrollOffset int) strin
 				runewidth.FillLeft(sizeStr, colSizeW),
 				runewidth.FillRight(timeStr, colTimeW),
 			)
-			rowStyled = m.Theme.CursorRow.Render(runewidth.FillRight(rawLine, width))
+			rowStyled = m.Theme.CursorRow.Render(fitWidth(rawLine, width, ""))
 		} else if isMarked {
 			rawLine := fmt.Sprintf("%s%s %s │ %s │ %s",
 				markChar,
@@ -1553,7 +1787,7 @@ func (m Model) renderFileList(width int, listHeight int, scrollOffset int) strin
 				runewidth.FillLeft(sizeStr, colSizeW),
 				runewidth.FillRight(timeStr, colTimeW),
 			)
-			rowStyled = m.Theme.MarkedRow.Render(runewidth.FillRight(rawLine, width))
+			rowStyled = m.Theme.MarkedRow.Render(fitWidth(rawLine, width, ""))
 		} else {
 			// Elegant styled components for normal state
 			var nameStyled string
@@ -1569,7 +1803,7 @@ func (m Model) renderFileList(width int, listHeight int, scrollOffset int) strin
 			timeStyled := m.Theme.DimText.Render(runewidth.FillRight(timeStr, colTimeW))
 
 			rawLine := fmt.Sprintf("  %s %s %s %s %s %s", gitBadge, nameStyled, sep, sizeStyled, sep, timeStyled)
-			rowStyled = runewidth.FillRight(rawLine, width)
+			rowStyled = fitWidth(rawLine, width, "")
 		}
 		rows = append(rows, rowStyled)
 	}
@@ -1597,7 +1831,7 @@ func (m Model) renderPreviewPane(width int, height int) string {
 	var sizeBadge string
 	if len(m.Entries) > 0 && m.Cursor < len(m.Entries) {
 		entry := m.Entries[m.Cursor]
-		title = fmt.Sprintf(" %s%s ", entry.Icon, entry.Name)
+		title = fmt.Sprintf(" %s%s ", entry.Icon, entry.Display)
 		if !entry.IsDir {
 			sizeBadge = fmt.Sprintf("[ %s ] ", humanize.Bytes(uint64(entry.Size)))
 		}
@@ -1621,8 +1855,7 @@ func (m Model) renderPreviewPane(width int, height int) string {
 			headerLine += strings.Repeat(" ", padLen) + headerRight
 		}
 	}
-	headerLine = runewidth.Truncate(headerLine, innerW, "…")
-	headerLine = runewidth.FillRight(headerLine, innerW)
+	headerLine = fitWidth(headerLine, innerW, "…")
 
 	maxBodyLines := innerHeight - 1
 	if maxBodyLines < 1 {
@@ -1640,9 +1873,9 @@ func (m Model) renderPreviewPane(width int, height int) string {
 		if i >= maxBodyLines {
 			break
 		}
-		clipped := runewidth.Truncate(line, innerW, "…")
-		clipped = runewidth.FillRight(clipped, innerW)
-		clippedBody = append(clippedBody, clipped)
+		// ANSI-aware: the body is syntax highlighted, and a width count that
+		// includes escape codes would cut lines short or split a sequence.
+		clippedBody = append(clippedBody, fitWidth(line, innerW, "…"))
 	}
 	for len(clippedBody) < maxBodyLines {
 		clippedBody = append(clippedBody, strings.Repeat(" ", innerW))
@@ -1662,11 +1895,7 @@ func (m Model) renderTerminalPane(width int, height int) string {
 		bodyHeight = 1
 	}
 
-	path := m.CurrentDir
-	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(path, home) {
-		path = "~" + strings.TrimPrefix(path, home)
-	}
-	title := " ⌨ TERMINAL · " + path
+	title := " ⌨ TERMINAL · " + sanitizeDisplay(displayPath(m.CurrentDir))
 	if m.Focus == FocusTerminal {
 		title += "  [입력 중 · Ctrl+O 복귀]"
 	} else {
@@ -1685,9 +1914,17 @@ func (m Model) renderTerminalPane(width int, height int) string {
 		if i < len(lines) {
 			line = lines[i]
 		}
-		clipped = append(clipped, runewidth.FillRight(runewidth.Truncate(line, innerW, ""), innerW))
+		clipped = append(clipped, fitWidth(line, innerW, ""))
 	}
 	return m.Theme.PreviewBox.Width(innerW).Height(innerHeight).Render(header + "\n" + strings.Join(clipped, "\n"))
+}
+
+// relPath shows search results relative to the current directory.
+func (m Model) relPath(p string) string {
+	if rel, err := filepath.Rel(m.CurrentDir, p); err == nil && !strings.HasPrefix(rel, "..") {
+		return rel
+	}
+	return displayPath(p)
 }
 
 // modalListRows returns how many result rows a scrollable modal
@@ -1731,14 +1968,15 @@ func (m Model) renderModal() string {
 
 ↑/↓, j/k        : 커서 이동
 Enter, l, →     : 폴더 진입 / 파일 편집 / 압축 해제
-Backspace, ←    : 상위 디렉터리 (..)
-h, ~            : 홈 디렉터리 (~/)로 이동
+Backspace, ←, h : 상위 디렉터리 (..)
+~               : 홈 디렉터리 (~/)로 이동
 Space           : 파일 다중 선택 (마킹)
 b               : ⭐ 디렉터리 북마크 (즐겨찾기)
 T               : 🎨 컬러 테마 팔레트 전환
 X               : 📦 압축 파일 즉시 해제
 /               : 실시간 퍼지 검색 (현재 목록)
 p               : 실시간 미리보기 토글
+Ctrl+T / Ctrl+O : 우측 터미널 시작 / 포커스 전환
 .               : 숨김 파일(Dotfiles) 토글
 a               : 🤖 AI 도구 (Claude / Codex / AGY)
 t               : 🪟 tmux 워크스페이스 전환
@@ -1769,8 +2007,8 @@ Git 상태   : %s
 디스크여유 : %s
 
 [ 아무 키나 누르면 닫힙니다 ]`,
-			e.Name,
-			e.Path,
+			e.Display,
+			sanitizeDisplay(e.Path),
 			map[bool]string{true: "디렉터리 (Directory)", false: "일반 파일"}[e.IsDir],
 			humanize.Bytes(uint64(e.Size)), humanize.Comma(e.Size),
 			e.ModTime.Format("2006-01-02 15:04:05"),
@@ -1786,7 +2024,7 @@ Git 상태   : %s
 		rows = append(rows, "⭐ 디렉터리 북마크 (즐겨찾기)\n")
 		for i, bm := range m.Bookmarks {
 			cursor := "  "
-			line := fmt.Sprintf("[%s] %s  (%s)", bm.Shortcut, bm.Name, bm.Path)
+			line := sanitizeDisplay(fmt.Sprintf("[%s] %s  (%s)", bm.Shortcut, bm.Name, displayPath(bm.Path)))
 			if i == m.SelectedBookmarkIdx {
 				cursor = "> "
 				rows = append(rows, m.Theme.CursorRow.Render(cursor+line))
@@ -1843,7 +2081,7 @@ Git 상태   : %s
 		// Tool list
 		for i, tool := range m.AITools {
 			shortcut := fmt.Sprintf("[%d] ", i+1)
-			line := fmt.Sprintf("%s%s %s - %s", shortcut, tool.Icon, tool.Name, tool.Desc)
+			line := sanitizeDisplay(fmt.Sprintf("%s%s %s - %s", shortcut, tool.Icon, tool.Name, tool.Desc))
 			if i == m.SelectedAIIdx {
 				rows = append(rows, m.Theme.CursorRow.Render("❯ "+line))
 			} else {
@@ -1856,9 +2094,9 @@ Git 상태   : %s
 		if len(m.Marked) > 0 {
 			targetInfo = fmt.Sprintf("선택된 항목 %d개", len(m.Marked))
 		} else if len(m.Entries) > 0 && m.Cursor < len(m.Entries) && m.Entries[m.Cursor].Name != ".." {
-			targetInfo = fmt.Sprintf("%s%s", m.Entries[m.Cursor].Icon, m.Entries[m.Cursor].Name)
+			targetInfo = fmt.Sprintf("%s%s", m.Entries[m.Cursor].Icon, m.Entries[m.Cursor].Display)
 		} else {
-			targetInfo = fmt.Sprintf("📁 %s (현재 디렉터리)", filepath.Base(m.CurrentDir))
+			targetInfo = fmt.Sprintf("📁 %s (현재 디렉터리)", sanitizeDisplay(filepath.Base(m.CurrentDir)))
 		}
 		rows = append(rows, "")
 		rows = append(rows, m.Theme.DimText.Render(fmt.Sprintf("📌 대상 컨텍스트: %s", targetInfo)))
@@ -1894,7 +2132,7 @@ Git 상태   : %s
 			rows = append(rows, fmt.Sprintf("  ↑ 위로 %d개 더", start))
 		}
 		for i := start; i < end; i++ {
-			line := runewidth.Truncate(filtered[i], maxLineW, "…")
+			line := runewidth.Truncate(sanitizeDisplay(filtered[i]), maxLineW, "…")
 			cursor := "  "
 			if i == m.SelectedHistoryIdx {
 				cursor = "> "
@@ -1915,7 +2153,7 @@ Git 상태   : %s
 			maxNameW = 16
 		}
 		var rows []string
-		rows = append(rows, fmt.Sprintf("📊 용량 보기 (du -d 1): %s\n", runewidth.Truncate(m.CurrentDir, m.Width-20, "…")))
+		rows = append(rows, fmt.Sprintf("📊 용량 보기 (du -d 1): %s\n", runewidth.Truncate(sanitizeDisplay(displayPath(m.CurrentDir)), m.Width-20, "…")))
 		switch {
 		case m.DiskUsageLoading:
 			rows = append(rows, "⏳ 계산 중...")
@@ -1945,7 +2183,7 @@ Git 상태   : %s
 				if e.IsDir {
 					icon = "📁"
 				}
-				name := runewidth.Truncate(icon+" "+e.Name, maxNameW, "…")
+				name := runewidth.Truncate(icon+" "+sanitizeDisplay(e.Name), maxNameW, "…")
 				line := fmt.Sprintf("%-10s %s %s", humanize.Bytes(uint64(e.Size)), runewidth.FillRight(name, maxNameW), strings.Repeat("█", barLen))
 				cursor := "  "
 				if i == m.SelectedDUIdx {
@@ -1992,7 +2230,7 @@ Git 상태   : %s
 					rows = append(rows, fmt.Sprintf("  ↑ 위로 %d개 더", start))
 				}
 				for i := start; i < end; i++ {
-					line := runewidth.Truncate(m.FindResults[i], maxLineW, "…")
+					line := runewidth.Truncate(sanitizeDisplay(m.relPath(m.FindResults[i])), maxLineW, "…")
 					cursor := "  "
 					if i == m.SelectedSearchIdx {
 						cursor = "> "
@@ -2014,7 +2252,7 @@ Git 상태   : %s
 				}
 				for i := start; i < end; i++ {
 					r := m.GrepResults[i]
-					line := runewidth.Truncate(fmt.Sprintf("%s:%d: %s", r.Path, r.Line, r.Text), maxLineW, "…")
+					line := runewidth.Truncate(sanitizeDisplay(fmt.Sprintf("%s:%d: %s", m.relPath(r.Path), r.Line, r.Text)), maxLineW, "…")
 					cursor := "  "
 					if i == m.SelectedSearchIdx {
 						cursor = "> "

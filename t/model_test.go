@@ -1,14 +1,13 @@
 package main
 
 import (
-	"io"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-func TestWideViewHasListAndTerminalWithoutSidebar(t *testing.T) {
+func TestWideViewHasListAndPreviewWithoutSidebar(t *testing.T) {
 	m := Model{Focus: FocusList, Screen: "sessions", SelectedIdx: map[string]int{}, Theme: DefaultTheme(), Width: 120, Height: 30}
 	view := strip(m.View())
 	if strings.Contains(view, "사이드바") {
@@ -19,9 +18,13 @@ func TestWideViewHasListAndTerminalWithoutSidebar(t *testing.T) {
 	}
 }
 
-func TestCtrlOReturnsTerminalFocusToList(t *testing.T) {
-	m := Model{Focus: FocusTerminal, SelectedIdx: map[string]int{}}
+func TestCtrlOTogglesPreviewFocus(t *testing.T) {
+	m := Model{Focus: FocusList, SelectedIdx: map[string]int{}}
 	next, _ := m.handleKey(tea.KeyMsg{Type: tea.KeyCtrlO})
+	if next.(Model).Focus != FocusPreview {
+		t.Fatal("Ctrl+O should move focus to the preview")
+	}
+	next, _ = next.(Model).handleKey(tea.KeyMsg{Type: tea.KeyCtrlO})
 	if next.(Model).Focus != FocusList {
 		t.Fatal("Ctrl+O should return focus to the list")
 	}
@@ -61,34 +64,35 @@ func TestMouseClicksOnlyMoveFocus(t *testing.T) {
 }
 
 func TestPreviewFocusKeepsListKeyboardActions(t *testing.T) {
-	m := Model{
-		Focus:       FocusPreview,
-		Screen:      "sessions",
-		SelectedIdx: map[string]int{},
-	}
+	m := Model{Focus: FocusPreview, Screen: "sessions", SelectedIdx: map[string]int{}}
 	next, _ := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
 	if next.(Model).ActiveModal != ModalHelp {
 		t.Fatal("preview focus must not swallow list keyboard actions")
 	}
 }
 
-func TestPTYEOFDoesNotScheduleAnotherRead(t *testing.T) {
-	m := Model{Terminal: NewTerminalManager(), SelectedIdx: map[string]int{}}
-	_, cmd := m.Update(ptyDataMsg{err: io.EOF})
-	if cmd != nil {
-		t.Fatal("EOF must stop the PTY read loop")
+// Enter with the preview focused used to attach to targetForItem() directly —
+// for a workspace that is a session that may not exist yet, for a bookmark a
+// filesystem path. It must run the same action as Enter in the list.
+func TestPreviewEnterOnWorkspaceCreatesSessionFirst(t *testing.T) {
+	m := Model{
+		Focus:       FocusPreview,
+		Screen:      "workspaces",
+		SelectedIdx: map[string]int{"workspaces": 0},
+		Items:       []Item{{Kind: "workspaces", Key: "/tmp/my.app", Name: "my.app", Fields: []string{"/tmp/my.app", "Go"}}},
+	}
+	next, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if next.(Model).PendingOp != "" {
+		t.Fatal("must not quit/attach before the session exists")
+	}
+	if cmd == nil {
+		t.Fatal("expected an ensure-session command")
 	}
 }
 
 func TestQAlwaysQuits(t *testing.T) {
-	screens := []string{"sessions", "workspaces", "windows", "panes", "bookmarks", "recent"}
-	for _, screen := range screens {
-		m := Model{
-			Focus:       FocusList,
-			Screen:      screen,
-			SelectedIdx: map[string]int{screen: 0},
-			Terminal:    NewTerminalManager(),
-		}
+	for _, screen := range []string{"sessions", "workspaces", "windows", "panes", "bookmarks", "recent"} {
+		m := Model{Focus: FocusList, Screen: screen, SelectedIdx: map[string]int{screen: 0}}
 		_, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
 		if cmd == nil {
 			t.Fatalf("pressing 'q' on screen %s must return tea.Quit command", screen)
@@ -97,14 +101,8 @@ func TestQAlwaysQuits(t *testing.T) {
 }
 
 func TestEmergencyExit(t *testing.T) {
-	keys := []tea.KeyType{tea.KeyCtrlC, tea.KeyCtrlQ}
-	for _, key := range keys {
-		m := Model{
-			Focus:       FocusTerminal,
-			Screen:      "sessions",
-			SelectedIdx: map[string]int{"sessions": 0},
-			Terminal:    NewTerminalManager(),
-		}
+	for _, key := range []tea.KeyType{tea.KeyCtrlC, tea.KeyCtrlQ} {
+		m := Model{Focus: FocusList, Screen: "sessions", SelectedIdx: map[string]int{"sessions": 0}, ActiveModal: ModalPrompt}
 		_, cmd := m.handleKey(tea.KeyMsg{Type: key})
 		if cmd == nil {
 			t.Fatalf("emergency key %v must return tea.Quit command", key)
@@ -112,61 +110,89 @@ func TestEmergencyExit(t *testing.T) {
 	}
 }
 
-func TestTerminalManagerTargetConcurrency(t *testing.T) {
-	tm := NewTerminalManager()
-	tm.target = "test-session"
-	for i := 0; i < 100; i++ {
-		target := tm.Target()
-		if target != "test-session" {
-			t.Fatalf("expected target 'test-session', got '%s'", target)
-		}
-	}
-}
-
-// popLevel and the sessions/windows "drill in" keys used to call
-// reloadItems() straight from the key handler, which shells out to tmux —
-// blocking Update() on every Left/Right press while someone was just
-// browsing. They must hand back a Cmd instead of loading synchronously.
-func TestPopLevelReturnsAsyncReloadInsteadOfBlocking(t *testing.T) {
+// Navigation must never shell out to tmux on the event loop: it only
+// requests a reload, which Update turns into a background command.
+func TestNavigationReloadsAsynchronously(t *testing.T) {
 	m := Model{Screen: "windows", Session: "demo", SelectedIdx: map[string]int{}}
-	next, cmd := m.popLevel()
+	next := m.popLevel()
 	if next.Screen != "sessions" {
 		t.Fatalf("popLevel should drop back to sessions, got %q", next.Screen)
 	}
-	if cmd == nil {
-		t.Fatal("popLevel must return a reload Cmd instead of blocking synchronously")
+	if !next.reloadPending {
+		t.Fatal("popLevel must request an async reload")
 	}
-}
 
-func TestDrillIntoWindowsReturnsAsyncReload(t *testing.T) {
-	m := Model{Screen: "sessions", SelectedIdx: map[string]int{}}
-	_, cmd := m.handleSessionsKey("right", &Item{Name: "demo"})
-	if cmd == nil {
-		t.Fatal("drilling into windows must return a reload Cmd instead of blocking on tmux synchronously")
-	}
-}
-
-// A itemsLoadedMsg answering a request for a screen/session/window the user
-// has since navigated away from must be dropped rather than clobbering
-// whatever's now on screen.
-func TestStaleItemsLoadedMsgIsDropped(t *testing.T) {
-	m := Model{Screen: "windows", Session: "demo", SelectedIdx: map[string]int{}, Items: []Item{{Name: "existing"}}}
-	next, cmd := m.Update(itemsLoadedMsg{screen: "sessions", items: []Item{{Name: "stale"}}})
-	nm := next.(Model)
+	m = Model{Screen: "sessions", SelectedIdx: map[string]int{}}
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	_ = updated
 	if cmd != nil {
-		t.Fatal("a stale itemsLoadedMsg should not trigger further work")
+		t.Fatal("no selection: nothing to drill into")
 	}
+	m.Items = []Item{{Kind: "sessions", Name: "demo"}}
+	updated, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	um := updated.(Model)
+	if um.Screen != "windows" || !um.loading || cmd == nil {
+		t.Fatal("drilling into windows must dispatch a background reload")
+	}
+}
+
+func TestStaleItemsLoadedMsgIsDropped(t *testing.T) {
+	m := Model{Screen: "windows", Session: "demo", SelectedIdx: map[string]int{}, Items: []Item{{Name: "existing"}}, loadSeq: 2, loading: true}
+	next, _ := m.Update(itemsLoadedMsg{seq: 1, screen: "windows", session: "demo", items: []Item{{Name: "stale"}}})
+	nm := next.(Model)
 	if len(nm.Items) != 1 || nm.Items[0].Name != "existing" {
-		t.Fatal("a stale itemsLoadedMsg must not overwrite the current items")
+		t.Fatal("a superseded itemsLoadedMsg must not overwrite the current items")
+	}
+	next, _ = m.Update(itemsLoadedMsg{seq: 2, screen: "sessions", items: []Item{{Name: "other"}}})
+	if nm := next.(Model); nm.Items[0].Name != "existing" || nm.loading {
+		t.Fatal("a result for another screen must be dropped and end the loading state")
 	}
 }
 
 func TestFreshItemsLoadedMsgPopulatesItems(t *testing.T) {
-	m := Model{Screen: "windows", Session: "demo", SelectedIdx: map[string]int{}}
-	next, _ := m.Update(itemsLoadedMsg{screen: "windows", session: "demo", items: []Item{{Name: "win0"}}})
+	m := Model{Screen: "windows", Session: "demo", SelectedIdx: map[string]int{}, loadSeq: 1, loading: true}
+	next, _ := m.Update(itemsLoadedMsg{seq: 1, screen: "windows", session: "demo", items: []Item{{Name: "win0"}}})
 	nm := next.(Model)
-	if len(nm.Items) != 1 || nm.Items[0].Name != "win0" {
+	if len(nm.Items) != 1 || nm.Items[0].Name != "win0" || nm.loading {
 		t.Fatal("a matching itemsLoadedMsg should populate Items")
 	}
 }
 
+func TestSessionNameForStripsDecorationAndReservedCharacters(t *testing.T) {
+	cases := map[string]string{"📁 my.app": "my-app", "💻 work": "work", "a:b": "a-b", "  ": "workspace"}
+	for in, want := range cases {
+		if got := sessionNameFor(in); got != want {
+			t.Errorf("%q: got %q want %q", in, got, want)
+		}
+	}
+}
+
+func TestConnectRecordsReconnectableRecentEntries(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := Model{SelectedIdx: map[string]int{}}
+	next, _ := m.connectAndQuit("proj:2", "")
+	if r := next.(Model).Recent; len(r) != 1 || r[0].Kind != "sessions" || r[0].Key != "proj" {
+		t.Fatalf("window target must be remembered as its session, got %+v", r)
+	}
+	next, _ = m.connectAndQuit("my-app", "/src/my.app")
+	if r := next.(Model).Recent; r[0].Kind != "workspaces" || r[0].Key != "/src/my.app" || r[0].Name != "my-app" {
+		t.Fatalf("workspace must be remembered by its directory, got %+v", r)
+	}
+}
+
+func TestSessionNameSyntax(t *testing.T) {
+	for _, bad := range []string{"", "a.b", "a:b", "-x", "=x", "a\x1bb"} {
+		if sessionNameSyntaxError(bad) == "" {
+			t.Errorf("%q should be rejected", bad)
+		}
+	}
+	if sessionNameSyntaxError("work-1") != "" {
+		t.Error("valid name rejected")
+	}
+}
+
+func TestSanitizeLine(t *testing.T) {
+	if got := sanitizeLine("a\x1b[2Jb\r\tc\nd"); strings.ContainsAny(got, "\x1b\r\t") || !strings.Contains(got, "\n") {
+		t.Fatalf("got %q", got)
+	}
+}

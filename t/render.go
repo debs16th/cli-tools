@@ -72,8 +72,6 @@ func (m Model) View() string {
 		list := m.renderMain()
 		terminal := m.renderRightTerminal()
 		body = lipgloss.JoinHorizontal(lipgloss.Top, list, m.renderVerticalDivider(m.Height-1), terminal)
-	} else if m.Focus == FocusTerminal {
-		body = m.renderRightTerminal()
 	} else {
 		body = m.renderMain()
 	}
@@ -204,6 +202,7 @@ func (m Model) renderItemList(width, height int) []string {
 			number = &n
 		}
 		text, style := m.lineFor(items[i], number)
+		text = sanitizeLine(text)
 		text = runewidth.FillRight(runewidth.Truncate(text, width, "…"), width)
 		if i == selected && m.Focus == FocusList {
 			lines = append(lines, m.Theme.CursorRow.Render(text))
@@ -355,6 +354,29 @@ func detailFor(item Item) []string {
 	return []string{item.Name}
 }
 
+// sanitizeLine replaces control characters (other than newlines) so text from
+// tmux or config files cannot inject terminal escape sequences or move the
+// cursor; tabs become spaces so width calculations stay correct.
+func sanitizeLine(s string) string {
+	if !strings.ContainsFunc(s, func(r rune) bool { return r != '\n' && (r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0)) }) {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n':
+			b.WriteRune(r)
+		case r == '\t':
+			b.WriteString("    ")
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0):
+			b.WriteRune('�')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func formatUnixTime(s string) string {
 	ts, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {
@@ -370,19 +392,14 @@ func (m Model) renderRightTerminal() string {
 	termW := l.termW
 	height := m.Height - 1
 
-	targetName := m.PreviewTarget
-	if m.Terminal != nil && m.Focus == FocusTerminal {
-		targetName = m.Terminal.Target()
-	}
+	targetName := sanitizeLine(m.PreviewTarget)
 	if targetName == "" {
 		targetName = "선택 안됨"
 	}
 
 	headerText := fmt.Sprintf("○ preview · %s", targetName)
-	previewActive := m.Focus == FocusPreview || m.Focus == FocusTerminal
-	if m.Focus == FocusTerminal && m.Terminal != nil && m.Terminal.IsConnected() {
-		headerText = fmt.Sprintf("● live · %s  (Ctrl+O: 목록)", targetName)
-	} else if previewActive {
+	previewActive := m.Focus == FocusPreview
+	if previewActive {
 		headerText = fmt.Sprintf("● 활성 프리뷰 · %s  [Enter로 연결]", targetName)
 	} else {
 		headerText += " [Enter 연결 · Ctrl+→ 포커스]"
@@ -402,19 +419,15 @@ func (m Model) renderRightTerminal() string {
 		termBodyHeight = 1
 	}
 
-	termStr := m.PreviewText
-	if m.Focus == FocusTerminal && m.Terminal != nil && m.Terminal.IsConnected() {
-		termStr = m.Terminal.Render(termW, termBodyHeight)
-	}
-	// cellbuf.Render() returns CRLF. This pane is composed into a larger
-	// Lipgloss frame, so a raw carriage return rewinds the real terminal
-	// cursor and corrupts the adjacent list (which looks like a freeze).
-	termLines := strings.Split(strings.ReplaceAll(termStr, "\r\n", "\n"), "\n")
+	// capture-pane output is whatever the pane's programs printed: a raw
+	// CR or escape byte would move the real terminal's cursor and corrupt the
+	// adjacent list, so each line is sanitised before layout.
+	termLines := strings.Split(m.PreviewText, "\n")
 
 	for i := 0; i < termBodyHeight; i++ {
 		line := ""
 		if i < len(termLines) {
-			line = termLines[i]
+			line = sanitizeLine(termLines[i])
 		}
 		rows = append(rows, runewidth.FillRight(runewidth.Truncate(line, termW, ""), termW))
 	}
@@ -429,10 +442,8 @@ func (m Model) renderRightTerminal() string {
 
 func (m Model) renderFooter() string {
 	w := m.Width
-	focusHint := "↑↓ 선택  Tab 목록 전환  Enter 연결·입력  Ctrl+→ 포커스  / 검색  ? 도움말"
-	if m.Focus == FocusTerminal {
-		focusHint = "우측 tmux 터미널 입력 중  |  Ctrl+← 또는 Ctrl+O: 목록으로"
-	} else if m.Focus == FocusPreview {
+	focusHint := "↑↓ 선택  Tab 목록 전환  Enter 연결  Ctrl+→ 포커스  / 검색  : 명령  ? 도움말"
+	if m.Focus == FocusPreview {
 		focusHint = "우측 프리뷰 활성  |  리스트 키는 계속 사용 가능 · Ctrl+←: 목록 강조"
 	}
 	return m.Theme.StatusBar.Render(runewidth.FillRight(runewidth.Truncate(focusHint, w, "…"), w))
@@ -448,7 +459,8 @@ func (m Model) renderModal() string {
 		body := strings.Join([]string{
 			"• 목록 이동  : 방향키 / j,k",
 			"• 목록 전환  : Tab (세션·작업공간·북마크·최근)",
-			"• 터미널 연결: 목록에서 Enter",
+			"• 세션 연결  : 목록에서 Enter (t 종료 후 tmux로 전환)",
+			"• 하위 이동  : Space (세션 → 창 → 패널), ←/Backspace 상위",
 			"• 포커스 이동: Ctrl+← / Ctrl+→ 또는 마우스 클릭",
 			"• 모달/명령  : / 검색 / : 명령 메뉴 / ? 도움말",
 			"• 종료      : q (좌측 탐색 중)",
@@ -457,12 +469,12 @@ func (m Model) renderModal() string {
 
 	case ModalDetail:
 		title := "ℹ️  상세 정보"
-		body := strings.Join(m.DetailLines, "\n")
+		body := sanitizeLine(strings.Join(m.DetailLines, "\n"))
 		return m.boxModal(title, body, w)
 
 	case ModalServerInfo:
 		title := "ℹ️  tmux 서버 정보"
-		body := strings.Join(m.DetailLines, "\n")
+		body := sanitizeLine(strings.Join(m.DetailLines, "\n"))
 		return m.boxModal(title, body, w)
 
 	case ModalPrompt:

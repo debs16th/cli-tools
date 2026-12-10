@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -81,80 +84,125 @@ type GrepMatch struct {
 	Text string
 }
 
+// seq ties each result to the request that produced it, so a slow search
+// finishing after the user started another one (or closed the modal) is
+// discarded instead of overwriting the newer state.
 type findResultMsg struct {
+	seq     int
 	results []string
 	err     error
 }
 
 type grepResultMsg struct {
+	seq     int
 	results []GrepMatch
 	err     error
 }
 
-const maxSearchResults = 300
+const (
+	maxSearchResults = 300
+	searchTimeout    = 30 * time.Second
+	duTimeout        = 2 * time.Minute
+)
 
 // pruneDirs are skipped by both the find and grep integrations — they're
 // noisy and rarely what someone is searching for.
 var pruneDirs = []string{".git", "node_modules", ".venv", "__pycache__"}
 
-func runFindCmd(dir, query string) tea.Cmd {
+// runLines runs a command and returns at most maxLines non-empty stdout lines.
+// It stops reading — and kills the process — as soon as enough lines have
+// arrived, so a search over a huge tree neither buffers megabytes of output
+// nor keeps running in the background after the result cap is reached.
+func runLines(timeout time.Duration, maxLines int, name string, args ...string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	var lines []string
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		if l := scanner.Text(); strings.TrimSpace(l) != "" {
+			lines = append(lines, l)
+			if len(lines) >= maxLines {
+				break
+			}
+		}
+	}
+	cancel() // stop the process if we quit reading early
+	_ = cmd.Wait()
+	if ctx.Err() == context.DeadlineExceeded && len(lines) == 0 {
+		return nil, errString("검색 시간이 초과되었습니다")
+	}
+	return lines, nil
+}
+
+func runFindCmd(seq int, dir, query string) tea.Cmd {
 	return func() tea.Msg {
 		if strings.TrimSpace(query) == "" {
-			return findResultMsg{err: errString("검색어를 입력하세요")}
+			return findResultMsg{seq: seq, err: errString("검색어를 입력하세요")}
 		}
 		if _, err := exec.LookPath("find"); err != nil {
-			return findResultMsg{err: errString("find 명령을 찾을 수 없습니다")}
+			return findResultMsg{seq: seq, err: errString("find 명령을 찾을 수 없습니다")}
 		}
 
-		args := []string{dir, "("}
+		// "./" guarantees find never parses a directory named like an
+		// option ("-delete") as an expression.
+		root := dir
+		if !filepath.IsAbs(root) {
+			root = "./" + root
+		}
+		args := []string{root, "("}
 		for i, p := range pruneDirs {
 			if i > 0 {
 				args = append(args, "-o")
 			}
 			args = append(args, "-name", p)
 		}
-		args = append(args, ")", "-prune", "-o", "-iname", "*"+query+"*", "-print")
+		pattern := query
+		if !strings.ContainsAny(query, "*?[") {
+			pattern = "*" + query + "*"
+		}
+		args = append(args, ")", "-prune", "-o", "-iname", pattern, "-print")
 
-		out, _ := exec.Command("find", args...).Output()
-		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		var results []string
-		for _, l := range lines {
-			l = strings.TrimSpace(l)
-			if l == "" {
-				continue
-			}
-			results = append(results, l)
-			if len(results) >= maxSearchResults {
-				break
-			}
+		results, err := runLines(searchTimeout, maxSearchResults, "find", args...)
+		if err != nil {
+			return findResultMsg{seq: seq, err: err}
 		}
 		sort.Strings(results)
-		return findResultMsg{results: results}
+		return findResultMsg{seq: seq, results: results}
 	}
 }
 
-func runGrepCmd(dir, query string) tea.Cmd {
+func runGrepCmd(seq int, dir, query string) tea.Cmd {
 	return func() tea.Msg {
 		if strings.TrimSpace(query) == "" {
-			return grepResultMsg{err: errString("검색어를 입력하세요")}
+			return grepResultMsg{seq: seq, err: errString("검색어를 입력하세요")}
 		}
 		if _, err := exec.LookPath("grep"); err != nil {
-			return grepResultMsg{err: errString("grep 명령을 찾을 수 없습니다")}
+			return grepResultMsg{seq: seq, err: errString("grep 명령을 찾을 수 없습니다")}
 		}
 
-		args := []string{"-rIn"}
+		// -s: hide unreadable-file noise; "--" before dir so a path can
+		// never be parsed as an option.
+		args := []string{"-rIns"}
 		for _, p := range pruneDirs {
 			args = append(args, "--exclude-dir="+p)
 		}
-		args = append(args, "-e", query, dir)
+		args = append(args, "-e", query, "--", dir)
 
-		out, _ := exec.Command("grep", args...).Output()
-		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		var results []GrepMatch
+		lines, err := runLines(searchTimeout, maxSearchResults, "grep", args...)
+		if err != nil {
+			return grepResultMsg{seq: seq, err: err}
+		}
+		results := make([]GrepMatch, 0, len(lines))
 		for _, l := range lines {
-			if l == "" {
-				continue
-			}
 			parts := strings.SplitN(l, ":", 3)
 			if len(parts) < 3 {
 				continue
@@ -168,11 +216,8 @@ func runGrepCmd(dir, query string) tea.Cmd {
 				Line: lineNo,
 				Text: strings.TrimSpace(parts[2]),
 			})
-			if len(results) >= maxSearchResults {
-				break
-			}
 		}
-		return grepResultMsg{results: results}
+		return grepResultMsg{seq: seq, results: results}
 	}
 }
 
@@ -188,6 +233,7 @@ type DUEntry struct {
 }
 
 type duResultMsg struct {
+	seq     int
 	entries []DUEntry
 	err     error
 }
@@ -196,38 +242,40 @@ type duResultMsg struct {
 // understood by both GNU coreutils and BSD/macOS du), giving an
 // on-demand depth-1 breakdown instead of recursively sizing every
 // directory on every listing.
-func runDiskUsageCmd(dir string) tea.Cmd {
+func runDiskUsageCmd(seq int, dir string) tea.Cmd {
 	return func() tea.Msg {
 		if _, err := exec.LookPath("du"); err != nil {
-			return duResultMsg{err: errString("du 명령을 찾을 수 없습니다")}
+			return duResultMsg{seq: seq, err: errString("du 명령을 찾을 수 없습니다")}
 		}
 
-		out, err := exec.Command("du", "-a", "-d", "1", "-k", dir).Output()
+		ctx, cancel := context.WithTimeout(context.Background(), duTimeout)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "du", "-a", "-d", "1", "-k", "--", dir).Output()
 		if err != nil && len(out) == 0 {
-			return duResultMsg{err: err}
+			if ctx.Err() == context.DeadlineExceeded {
+				return duResultMsg{seq: seq, err: errString("용량 계산 시간이 초과되었습니다")}
+			}
+			return duResultMsg{seq: seq, err: err}
 		}
 
 		absDir, _ := filepath.Abs(dir)
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		var entries []DUEntry
+		entries := make([]DUEntry, 0, len(lines))
 		for _, line := range lines {
-			fields := strings.SplitN(strings.TrimSpace(line), "\t", 2)
+			fields := strings.SplitN(line, "\t", 2)
 			if len(fields) != 2 {
-				fields = strings.SplitN(strings.TrimSpace(line), " ", 2)
-				if len(fields) != 2 {
-					continue
-				}
+				continue
 			}
 			kb, convErr := strconv.ParseInt(strings.TrimSpace(fields[0]), 10, 64)
 			if convErr != nil {
 				continue
 			}
-			p := strings.TrimSpace(fields[1])
+			p := fields[1] // not trimmed: names may legitimately end in spaces
 			absP, _ := filepath.Abs(p)
 			if absP == absDir {
 				continue // skip the grand-total line for the queried dir itself
 			}
-			st, statErr := os.Stat(p)
+			st, statErr := os.Lstat(p)
 			entries = append(entries, DUEntry{
 				Name:  filepath.Base(p),
 				Path:  p,
@@ -236,7 +284,7 @@ func runDiskUsageCmd(dir string) tea.Cmd {
 			})
 		}
 		sort.Slice(entries, func(i, j int) bool { return entries[i].Size > entries[j].Size })
-		return duResultMsg{entries: entries}
+		return duResultMsg{seq: seq, entries: entries}
 	}
 }
 

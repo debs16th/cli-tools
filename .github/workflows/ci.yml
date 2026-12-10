@@ -22,10 +22,18 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@v5
       with:
-        go-version: '1.23'
+        # go.mod declares go 1.25; a hard-coded older toolchain fails to build.
+        go-version-file: h/go.mod
         cache-dependency-path: |
           h/go.sum
           t/go.sum
+
+    - name: Vet & test (h, t)
+      if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+      run: |
+        for d in h t; do
+          (cd "$d" && go vet ./... && go test -race ./...)
+        done
 
     - name: Build Go binary (h)
       env:

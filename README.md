@@ -9,7 +9,7 @@ Ultra-fast, luxury Tokyo Night terminal workspace tools engineered for seamless 
 | Tool | Language / Runtime | Description | Core Capabilities |
 | :--- | :--- | :--- | :--- |
 | **`h`** | Go (Bubble Tea / Lipgloss) | Native Dual-Pane TUI File Manager | 6 Color Themes, Git Status Badges, Bookmarks, Archive Preview/Extract, Safe Trash, AI Launcher |
-| **`t`** | Go (Bubble Tea / Lipgloss) | Two-Pane tmux Workspace Manager | Left selection list, right preview/live terminal, workspace/session connection |
+| **`t`** | Go (Bubble Tea / Lipgloss) | Two-Pane tmux Workspace Manager | Left selection list, right live preview, workspace/session connection |
 
 ---
 
@@ -91,16 +91,18 @@ A native Go/Bubble Tea terminal workspace manager for tmux. The left pane is a f
 | :--- | :--- | :--- |
 | `↑` / `↓` (`j` / `k`) | List | Move the highlighted item and refresh its preview |
 | `Tab` / `Shift+Tab` | List | Cycle Sessions / Workspaces / Bookmarks / Recent |
-| `Ctrl+←` / `Ctrl+→` | Global | Move focus between list and right preview/terminal without connecting |
+| `Ctrl+←` / `Ctrl+→` | Global | Move focus between list and right preview without connecting |
 | Mouse click | Pane | Move focus to the clicked list or right pane |
-| `Ctrl+O` / `Alt+←` | Terminal | Return keyboard focus to the left list (plain arrows stay available to tmux) |
+| `Ctrl+O` | Global | Toggle focus between the list and the preview |
+| `Space` / `←` | Sessions / Windows | Drill into windows → panes / go back up |
+| `:` | List | Command menu (reload config, toggle mouse/status, server info, ...) |
 | `Enter` | List | Quit `t` and attach to the selected target for real (`switch-client`/`attach-session`) |
 | `a` | Sessions / Workspaces | Bookmark the highlighted session or project |
 | `n` | Sessions | Create a session |
 | `e` | Sessions | Rename the highlighted session |
 | `x` / `X` | Sessions | Delete the highlighted session / all other sessions |
 | `d` | Bookmarks | Delete the highlighted bookmark |
-| `/` | List | Search the current list |
+| `/` | List | Search the current list (repeat to jump to the next match) |
 | `?` | List | Display interactive help |
 | `q` | List | Exit `t` |
 

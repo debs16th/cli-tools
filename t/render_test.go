@@ -17,7 +17,6 @@ func TestViewWidthConsistency(t *testing.T) {
 	for _, sz := range sizes {
 		m := InitialModel()
 		m.Width, m.Height = sz[0], sz[1]
-		m.NoAnimation = true
 		out := m.View()
 		lines := strings.Split(out, "\n")
 		for i, line := range lines {

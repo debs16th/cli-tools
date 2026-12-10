@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/formatters"
@@ -40,6 +44,34 @@ func isBinaryFile(path string) bool {
 	return bytes.IndexByte(buf[:n], 0) != -1
 }
 
+// maxPreviewLineBytes bounds each line handed to the highlighter. Minified
+// JS/JSON often sits on a single multi-hundred-KB line; tokenising all of it
+// just to display the first ~100 columns made cursor movement stutter.
+const maxPreviewLineBytes = 1024
+
+// maxDirPreviewEntries bounds how much of a huge directory (100k+ entries) is
+// read just to draw the preview of the highlighted folder.
+const maxDirPreviewEntries = 2000
+
+var (
+	previewStyle = func() *chroma.Style {
+		for _, name := range []string{"dracula", "monokai"} {
+			if s := styles.Get(name); s != nil {
+				return s
+			}
+		}
+		return styles.Fallback
+	}()
+	previewFormatter = func() chroma.Formatter {
+		for _, name := range []string{"terminal16m", "terminal256"} {
+			if f := formatters.Get(name); f != nil {
+				return f
+			}
+		}
+		return formatters.Fallback
+	}()
+)
+
 func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 	if entry == nil {
 		return "선택된 파일이 없습니다."
@@ -50,59 +82,17 @@ func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 	}
 
 	if entry.IsDir {
-		subEntries, err := os.ReadDir(entry.Path)
-		if err != nil {
-			return fmt.Sprintf("디렉터리 접근 오류: %v", err)
-		}
-		var dirCount, fileCount int
-		for _, se := range subEntries {
-			if se.IsDir() {
-				dirCount++
-			} else {
-				fileCount++
-			}
-		}
-
-		var lines []string
-		badgeDir := fmt.Sprintf("📁 디렉터리: %d개", dirCount)
-		badgeFile := fmt.Sprintf("📄 파일: %d개", fileCount)
-		lines = append(lines, fmt.Sprintf("%s   %s", badgeDir, badgeFile))
-		lines = append(lines, ""+strings.Repeat("─", maxWidth)+"")
-
-		limit := maxLines - 3
-		if limit > len(subEntries) {
-			limit = len(subEntries)
-		}
-		for i := 0; i < limit; i++ {
-			se := subEntries[i]
-			icon := "📄 "
-			colorCode := ""
-			if se.IsDir() {
-				icon = "📁 "
-				colorCode = ""
-			}
-			itemName := runewidth.Truncate(se.Name(), maxWidth-4, "…")
-			lines = append(lines, fmt.Sprintf("%s%s%s", colorCode, icon, itemName))
-		}
-		return strings.Join(lines, "\n")
+		return previewDirectory(entry.Path, maxLines, maxWidth)
 	}
 
 	ext := strings.ToLower(entry.Ext)
 
-	// Archive preview
-	if isArchiveExt(ext) {
-		archiveLines := previewArchive(entry.Path, maxLines, maxWidth)
-		if len(archiveLines) > 0 {
-			return strings.Join(archiveLines, "\n")
-		}
-	}
-
 	if isImageExt(ext) {
 		var lines []string
-		lines = append(lines, fmt.Sprintf("🖼️  이미지 파일 : %s", entry.Name))
+		lines = append(lines, fmt.Sprintf("🖼️  이미지 파일 : %s", entry.Display))
 		lines = append(lines, fmt.Sprintf("📏 파일 용량   : %s (%s)", humanize.Bytes(uint64(entry.Size)), humanize.Comma(entry.Size)+" B"))
 		lines = append(lines, fmt.Sprintf("⏱️ 수정 시각   : %s (%s)", entry.ModTime.Format("2006-01-02 15:04:05"), RelativeTimeString(entry.ModTime)))
-		lines = append(lines, ""+strings.Repeat("─", maxWidth)+"")
+		lines = append(lines, strings.Repeat("─", maxWidth))
 		lines = append(lines, "┌───────────────────────────────┐")
 		lines = append(lines, "│      ▲                        │")
 		lines = append(lines, "│     ▲▲▲       ●              │")
@@ -114,41 +104,64 @@ func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 		return strings.Join(lines, "\n")
 	}
 
-	if BinaryExtensions[ext] || isBinaryFile(entry.Path) {
+	var contentBytes []byte
+	isBinary := BinaryExtensions[ext]
+	if !isBinary {
+		// One open + one bounded read serves both the binary sniff and the
+		// text preview. A preview only needs the first visible lines, which
+		// protects navigation from multi-megabyte logs.
+		file, err := os.Open(entry.Path)
+		if err != nil {
+			return fmt.Sprintf("파일을 읽을 수 없습니다: %v", err)
+		}
+		contentBytes, err = io.ReadAll(io.LimitReader(file, maxPreviewBytes))
+		file.Close()
+		if err != nil {
+			return fmt.Sprintf("파일을 읽을 수 없습니다: %v", err)
+		}
+		sniff := contentBytes
+		if len(sniff) > 8000 {
+			sniff = sniff[:8000]
+		}
+		isBinary = bytes.IndexByte(sniff, 0) != -1
+	}
+
+	if isBinary {
 		var lines []string
 		extLabel := strings.ToUpper(strings.TrimPrefix(ext, ".")) + " 미디어 파일"
 		if ext == "" || !BinaryExtensions[ext] {
 			extLabel = "실행형 바이너리 파일"
 		}
-		lines = append(lines, fmt.Sprintf("🏷️  이름 : %s", entry.Name))
+		lines = append(lines, fmt.Sprintf("🏷️  이름 : %s", entry.Display))
 		lines = append(lines, fmt.Sprintf("📦 형식 : %s", extLabel))
 		lines = append(lines, fmt.Sprintf("📏 용량 : %s (%s)", humanize.Bytes(uint64(entry.Size)), humanize.Comma(entry.Size)+" B"))
 		lines = append(lines, fmt.Sprintf("⏱️ 수정 : %s (%s)", entry.ModTime.Format("2006-01-02 15:04:05"), RelativeTimeString(entry.ModTime)))
 		lines = append(lines, fmt.Sprintf("🔒 권한 : %s (%04o)", entry.Mode.String(), entry.Mode.Perm()))
-		lines = append(lines, ""+strings.Repeat("─", maxWidth)+"")
+		lines = append(lines, strings.Repeat("─", maxWidth))
 		lines = append(lines, "💡 바이너리/미디어 파일입니다.")
 		lines = append(lines, "   F2: 상세 정보  │  p: 미리보기 토글")
 		return strings.Join(lines, "\n")
 	}
 
-	// Read text / code file and apply Chroma syntax highlighting
-	file, err := os.Open(entry.Path)
-	if err != nil {
-		return fmt.Sprintf("파일을 읽을 수 없습니다: %v", err)
+	// Keep only the visible lines, each bounded in length, and neutralise
+	// control characters: the file is untrusted, and an embedded ESC/CR
+	// would otherwise reach the real terminal through the preview pane.
+	rawLines := strings.SplitN(string(contentBytes), "\n", maxLines+1)
+	if len(rawLines) > maxLines {
+		rawLines = rawLines[:maxLines]
 	}
-	defer file.Close()
-	// A preview only needs the first visible lines. Limiting the read protects
-	// navigation from multi-megabyte logs and generated source files.
-	contentBytes, err := io.ReadAll(io.LimitReader(file, maxPreviewBytes))
-	if err != nil {
-		return fmt.Sprintf("파일을 읽을 수 없습니다: %v", err)
+	for i, line := range rawLines {
+		line = strings.TrimSuffix(line, "\r")
+		if len(line) > maxPreviewLineBytes {
+			cut := maxPreviewLineBytes
+			for cut > 0 && !utf8.RuneStart(line[cut]) {
+				cut--
+			}
+			line = line[:cut]
+		}
+		rawLines[i] = sanitizeDisplay(line)
 	}
-
-	rawContent := string(contentBytes)
-	lines := strings.Split(rawContent, "\n")
-	if len(lines) > maxLines {
-		rawContent = strings.Join(lines[:maxLines], "\n")
-	}
+	rawContent := strings.Join(rawLines, "\n")
 
 	lexer := lexers.Match(entry.Name)
 	if lexer == nil {
@@ -159,54 +172,71 @@ func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 	}
 	lexer = chroma.Coalesce(lexer)
 
-	style := styles.Get("dracula")
-	if style == nil {
-		style = styles.Get("monokai")
-	}
-	if style == nil {
-		style = styles.Fallback
-	}
-
-	formatter := formatters.Get("terminal16m")
-	if formatter == nil {
-		formatter = formatters.Get("terminal256")
-	}
-	if formatter == nil {
-		formatter = formatters.Fallback
+	numbered := func(lines []string) string {
+		out := make([]string, 0, len(lines))
+		for i, line := range lines {
+			if i >= maxLines {
+				break
+			}
+			out = append(out, fmt.Sprintf("\x1b[38;2;86;95;137m%3d │\x1b[0m ", i+1)+line)
+		}
+		return strings.Join(out, "\n")
 	}
 
 	iterator, err := lexer.Tokenise(nil, rawContent)
 	if err != nil {
-		return rawContent
+		return numbered(rawLines)
 	}
-
 	var buf bytes.Buffer
-	err = formatter.Format(&buf, style, iterator)
-	if err != nil {
-		return rawContent
+	if err := previewFormatter.Format(&buf, previewStyle, iterator); err != nil {
+		return numbered(rawLines)
 	}
-
-	// Add high-readability line numbers to formatted output
-	highlightedLines := strings.Split(buf.String(), "\n")
-	var numberedLines []string
-	for i, line := range highlightedLines {
-		if i >= maxLines {
-			break
-		}
-		lineNum := fmt.Sprintf("\x1b[38;2;86;95;137m%3d │\x1b[0m ", i+1)
-		numberedLines = append(numberedLines, lineNum+line)
-	}
-
-	return strings.Join(numberedLines, "\n")
+	return numbered(strings.Split(buf.String(), "\n"))
 }
 
-func isArchiveExt(ext string) bool {
-	switch strings.ToLower(ext) {
-	case ".zip", ".tar", ".gz", ".tgz", ".bz2", ".tbz2", ".xz", ".txz", ".7z", ".rar", ".deb", ".rpm":
-		return true
-	default:
-		return false
+func previewDirectory(path string, maxLines, maxWidth int) string {
+	dir, err := os.Open(path)
+	if err != nil {
+		return fmt.Sprintf("디렉터리 접근 오류: %v", err)
 	}
+	subEntries, err := dir.ReadDir(maxDirPreviewEntries)
+	dir.Close()
+	if err != nil && err != io.EOF {
+		return fmt.Sprintf("디렉터리 접근 오류: %v", err)
+	}
+	truncated := len(subEntries) == maxDirPreviewEntries
+	sort.Slice(subEntries, func(i, j int) bool { return subEntries[i].Name() < subEntries[j].Name() })
+
+	var dirCount, fileCount int
+	for _, se := range subEntries {
+		if se.IsDir() {
+			dirCount++
+		} else {
+			fileCount++
+		}
+	}
+	more := ""
+	if truncated {
+		more = "+"
+	}
+
+	lines := []string{
+		fmt.Sprintf("📁 디렉터리: %d%s개   📄 파일: %d%s개", dirCount, more, fileCount, more),
+		strings.Repeat("─", maxWidth),
+	}
+	limit := maxLines - 3
+	if limit > len(subEntries) {
+		limit = len(subEntries)
+	}
+	for i := 0; i < limit; i++ {
+		se := subEntries[i]
+		icon := "📄 "
+		if se.IsDir() {
+			icon = "📁 "
+		}
+		lines = append(lines, icon+runewidth.Truncate(sanitizeDisplay(se.Name()), maxWidth-4, "…"))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func isImageExt(ext string) bool {
@@ -218,33 +248,34 @@ func isImageExt(ext string) bool {
 	}
 }
 
-func previewArchive(path string, maxLines int, maxWidth int) []string {
-	var lines []string
-	lines = append(lines, "📦 압축 파일 내용 미리보기")
-	lines = append(lines, ""+strings.Repeat("─", maxWidth)+"")
+// canListArchive reports whether the archive's table of contents can be
+// previewed (tar/zip/7z families; not single compressed files).
+func canListArchive(name string) bool {
+	f := findArchiveFormat(name)
+	return f != nil && f.listBinary != ""
+}
 
-	lower := strings.ToLower(path)
-	var cmd *exec.Cmd
-	if strings.HasSuffix(lower, ".zip") {
-		cmd = exec.Command("unzip", "-l", path)
-	} else if strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz") {
-		cmd = exec.Command("tar", "-ztvf", path)
-	} else if strings.HasSuffix(lower, ".tar.bz2") || strings.HasSuffix(lower, ".tbz2") {
-		cmd = exec.Command("tar", "-jtvf", path)
-	} else if strings.HasSuffix(lower, ".tar.xz") || strings.HasSuffix(lower, ".txz") {
-		cmd = exec.Command("tar", "-Jtvf", path)
-	} else if strings.HasSuffix(lower, ".tar") {
-		cmd = exec.Command("tar", "-tvf", path)
-	} else if strings.HasSuffix(lower, ".7z") || strings.HasSuffix(lower, ".rar") {
-		cmd = exec.Command("7z", "l", path)
-	}
+const archiveListTimeout = 5 * time.Second
 
-	if cmd != nil {
-		out, err := cmd.Output()
-		if err == nil {
-			rawLines := strings.Split(string(out), "\n")
+// previewArchive lists an archive's contents. Listing a compressed tar means
+// decompressing the whole stream, which can take seconds, so the model runs
+// this through a tea.Cmd rather than on the key-handling path.
+func previewArchive(path string, maxLines int, maxWidth int) string {
+	lines := []string{"📦 압축 파일 내용 미리보기", strings.Repeat("─", maxWidth)}
+
+	if f := findArchiveFormat(path); f != nil && f.listBinary != "" {
+		if _, err := exec.LookPath(f.listBinary); err != nil {
+			lines = append(lines, fmt.Sprintf("(%s 명령이 없어 목록을 표시할 수 없습니다)", f.listBinary))
+		} else {
+			ctx, cancel := context.WithTimeout(context.Background(), archiveListTimeout)
+			args := append(append([]string{}, f.listArgs...), path)
+			out, err := exec.CommandContext(ctx, f.listBinary, args...).Output()
+			cancel()
+			if err != nil && len(out) == 0 {
+				lines = append(lines, "(목록을 읽을 수 없습니다)")
+			}
 			count := 0
-			for _, l := range rawLines {
+			for _, l := range strings.Split(string(out), "\n") {
 				trimmed := strings.TrimSpace(l)
 				if trimmed == "" {
 					continue
@@ -253,12 +284,12 @@ func previewArchive(path string, maxLines int, maxWidth int) []string {
 					lines = append(lines, "... (추가 항목 생략) ...")
 					break
 				}
-				lines = append(lines, runewidth.Truncate(trimmed, maxWidth-2, "…"))
+				lines = append(lines, runewidth.Truncate(sanitizeDisplay(trimmed), maxWidth-2, "…"))
 				count++
 			}
 		}
 	}
-	lines = append(lines, ""+strings.Repeat("─", maxWidth)+"")
+	lines = append(lines, strings.Repeat("─", maxWidth))
 	lines = append(lines, "💡 X 키: 현재 폴더에 즉시 압축 해제")
-	return lines
+	return strings.Join(lines, "\n")
 }

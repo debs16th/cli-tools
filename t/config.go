@@ -54,7 +54,7 @@ func SaveBookmarks(bms []Bookmark) {
 	path := GetBookmarksPath()
 	_ = os.MkdirAll(filepath.Dir(path), 0755)
 	if data, err := json.MarshalIndent(bms, "", "  "); err == nil {
-		_ = os.WriteFile(path, data, 0644)
+		_ = atomicWriteFile(path, data, 0644)
 	}
 }
 
@@ -77,8 +77,33 @@ func SaveRecent(entries []RecentEntry) {
 	path := GetRecentPath()
 	_ = os.MkdirAll(filepath.Dir(path), 0755)
 	if data, err := json.MarshalIndent(entries, "", "  "); err == nil {
-		_ = os.WriteFile(path, data, 0644)
+		_ = atomicWriteFile(path, data, 0644)
 	}
+}
+
+// atomicWriteFile writes via a temp file + rename so a crash or a concurrent
+// t instance never leaves a truncated, unparseable config behind.
+func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	_, werr := tmp.Write(data)
+	cerr := tmp.Chmod(perm)
+	if err := tmp.Close(); werr == nil && cerr == nil {
+		werr = err
+	}
+	if werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Rename(name, path)
+	}
+	if werr != nil {
+		os.Remove(name)
+	}
+	return werr
 }
 
 // RecordRecent pushes a new entry to the front, de-duplicating by

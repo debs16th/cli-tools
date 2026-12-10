@@ -58,9 +58,16 @@ func (tm *TerminalManager) Close() {
 	}
 	if tm.cmd != nil && tm.cmd.Process != nil {
 		_ = tm.cmd.Process.Kill()
+		reap(tm.cmd)
 	}
 	tm.cmd = nil
 	tm.connected = false
+}
+
+// reap collects the shell's exit status in the background so a closed or
+// exited shell never lingers as a zombie process.
+func reap(cmd *exec.Cmd) {
+	go func() { _ = cmd.Wait() }()
 }
 
 func (tm *TerminalManager) Resize(width, height int) {
@@ -160,10 +167,46 @@ func (tm *TerminalManager) ProcessData(msg ptyDataMsg) {
 			_ = tm.ptmx.Close()
 			tm.ptmx = nil
 		}
+		if tm.cmd != nil {
+			reap(tm.cmd)
+			tm.cmd = nil
+		}
 		if msg.err != io.EOF {
 			tm.lastError = msg.err.Error()
 		}
 	}
+}
+
+// terminalKeySeqs maps named keys to the bytes a VT-style terminal sends.
+var terminalKeySeqs = map[string]string{
+	"enter": "\r", "tab": "\t", "shift+tab": "\x1b[Z", "backspace": "\x7f", "delete": "\x1b[3~",
+	"esc": "\x1b", "up": "\x1b[A", "down": "\x1b[B", "right": "\x1b[C", "left": "\x1b[D",
+	"home": "\x1b[H", "end": "\x1b[F", "pgup": "\x1b[5~", "pgdown": "\x1b[6~", "insert": "\x1b[2~",
+	" ": " ", "f1": "\x1bOP", "f2": "\x1bOQ", "f3": "\x1bOR", "f4": "\x1bOS",
+	"f5": "\x1b[15~", "f6": "\x1b[17~", "f7": "\x1b[18~", "f8": "\x1b[19~",
+	"f9": "\x1b[20~", "f10": "\x1b[21~", "f11": "\x1b[23~", "f12": "\x1b[24~",
+}
+
+// keyBytes converts a Bubble Tea key event into the byte sequence a shell
+// expects. Returns nil for keys that have no terminal encoding.
+func keyBytes(msg tea.KeyMsg) []byte {
+	prefix := ""
+	if msg.Alt {
+		prefix = "\x1b"
+	}
+	if msg.Type == tea.KeyRunes && len(msg.Runes) > 0 {
+		return []byte(prefix + string(msg.Runes))
+	}
+	if value, ok := terminalKeySeqs[strings.TrimPrefix(msg.String(), "alt+")]; ok {
+		return []byte(prefix + value)
+	}
+	// Bubble Tea's control-key types are the ASCII control codes themselves
+	// (KeyCtrlA == 0x01 ... KeyCtrlUnderscore == 0x1f), so every Ctrl+key
+	// the user's shell or editor binds is forwarded, not just a fixed list.
+	if msg.Type >= 0 && msg.Type < 0x20 {
+		return []byte(prefix + string(rune(msg.Type)))
+	}
+	return nil
 }
 
 func (tm *TerminalManager) WriteKey(msg tea.KeyMsg) {
@@ -173,20 +216,8 @@ func (tm *TerminalManager) WriteKey(msg tea.KeyMsg) {
 	if ptmx == nil {
 		return
 	}
-	if len(msg.Runes) > 0 && msg.Type == tea.KeyRunes {
-		_, _ = ptmx.Write([]byte(string(msg.Runes)))
-		return
-	}
-
-	keys := map[string]string{
-		"enter": "\r", "tab": "\t", "shift+tab": "\x1b[Z", "backspace": "\x7f", "delete": "\x1b[3~",
-		"esc": "\x1b", "up": "\x1b[A", "down": "\x1b[B", "right": "\x1b[C", "left": "\x1b[D",
-		"home": "\x1b[H", "end": "\x1b[F", "pgup": "\x1b[5~", "pgdown": "\x1b[6~",
-		"ctrl+a": "\x01", "ctrl+c": "\x03", "ctrl+d": "\x04", "ctrl+e": "\x05", "ctrl+k": "\x0b",
-		"ctrl+l": "\x0c", "ctrl+r": "\x12", "ctrl+u": "\x15", "ctrl+w": "\x17", "ctrl+z": "\x1a",
-	}
-	if value, ok := keys[msg.String()]; ok {
-		_, _ = ptmx.Write([]byte(value))
+	if b := keyBytes(msg); len(b) > 0 {
+		_, _ = ptmx.Write(b)
 	}
 }
 

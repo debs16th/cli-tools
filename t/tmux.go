@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -24,18 +25,23 @@ const tmuxSep = "\t"
 // separately and never panicking — mirrors the Python tmux() helper
 // (subprocess.run(check=False)) plus h's exec.LookPath-first convention.
 func tmuxRun(args ...string) (stdout string, stderr string, ok bool) {
-	if _, err := exec.LookPath("tmux"); err != nil {
+	tmux, err := tmuxPath()
+	if err != nil {
 		return "", "tmux 명령을 찾을 수 없습니다.", false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "tmux", args...)
+	cmd := exec.CommandContext(ctx, tmux, args...)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
-	err := cmd.Run()
+	err = cmd.Run()
 	return outBuf.String(), errBuf.String(), err == nil
 }
+
+// tmuxPath resolves the tmux binary once; every list refresh, preview and
+// action runs tmux, and a PATH scan per call is wasted work.
+var tmuxPath = sync.OnceValues(func() (string, error) { return exec.LookPath("tmux") })
 
 // tmuxExecInherit runs `tmux <args...>` with stdin/stdout/stderr connected
 // directly to the real terminal instead of captured into buffers. This is
@@ -46,10 +52,11 @@ func tmuxRun(args ...string) (stdout string, stderr string, ok bool) {
 // is a pipe rather than a tty. Only used for the one final command main.go
 // runs after the Bubble Tea program has already restored the terminal.
 func tmuxExecInherit(args ...string) error {
-	if _, err := exec.LookPath("tmux"); err != nil {
+	tmux, err := tmuxPath()
+	if err != nil {
 		return errString("tmux 명령을 찾을 수 없습니다.")
 	}
-	cmd := exec.Command("tmux", args...)
+	cmd := exec.Command(tmux, args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -254,14 +261,30 @@ func ServerInfo() (string, error) {
 // rename), matching the Python default of None — a session can never
 // legitimately be named "" so this sentinel is safe.
 func SessionNameError(name, original string) string {
+	if msg := sessionNameSyntaxError(name); msg != "" {
+		return msg
+	}
+	if name != original && HasSession(name) {
+		return fmt.Sprintf("'%s' 세션이 이미 있습니다.", name)
+	}
+	return ""
+}
+
+// sessionNameSyntaxError validates a session name without asking tmux.
+func sessionNameSyntaxError(name string) string {
 	if name == "" {
 		return "세션 이름을 입력해 주세요."
 	}
 	if strings.ContainsAny(name, ".:") {
 		return "세션 이름에는 마침표(.)와 콜론(:)을 사용할 수 없습니다."
 	}
-	if name != original && HasSession(name) {
-		return fmt.Sprintf("'%s' 세션이 이미 있습니다.", name)
+	if strings.HasPrefix(name, "-") || strings.HasPrefix(name, "=") {
+		return "세션 이름은 '-' 또는 '='로 시작할 수 없습니다."
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return "세션 이름에 제어 문자를 사용할 수 없습니다."
+		}
 	}
 	return ""
 }
@@ -279,7 +302,7 @@ func SeparateWindow(source, name string) string {
 	placeholder := strings.TrimSpace(stdout)
 	_, moveStderr, moveOK := tmuxRun("move-window", "-s", source, "-t", name+":")
 	if !moveOK {
-		tmuxRun("kill-session", "-t", name)
+		tmuxRun("kill-session", "-t", "="+name)
 		return "❌  " + tmuxErrMsg("", moveStderr)
 	}
 	tmuxRun("kill-window", "-t", placeholder)
@@ -318,9 +341,12 @@ func CopyPane(pane string) string {
 		if _, err := exec.LookPath(cmdArgs[0]); err != nil {
 			continue
 		}
-		c := exec.Command(cmdArgs[0], cmdArgs[1:]...)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		c := exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...)
 		c.Stdin = strings.NewReader(stdout)
-		if err := c.Run(); err == nil {
+		err := c.Run()
+		cancel()
+		if err == nil {
 			return "✅  시스템 클립보드와 tmux 버퍼에 복사했습니다."
 		}
 	}
