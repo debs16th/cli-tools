@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/mattn/go-runewidth"
+	"github.com/charmbracelet/x/ansi"
 )
 
 const (
@@ -65,38 +65,44 @@ func (m Model) View() string {
 		return fmt.Sprintf("터미널이 너무 작습니다 (%d×%d). 최소 %d×%d\n크기를 늘리거나 q를 눌러 종료하세요.", m.Width, m.Height, minTermWidth, minTermHeight)
 	}
 
-	l := m.layout()
-
-	var body string
-	if l.isWide {
-		list := m.renderMain()
-		terminal := m.renderRightTerminal()
-		body = lipgloss.JoinHorizontal(lipgloss.Top, list, m.renderVerticalDivider(m.Height-1), terminal)
-	} else {
-		body = m.renderMain()
-	}
-
-	full := lipgloss.JoinVertical(lipgloss.Left, body, m.renderFooter())
-
+	// A modal replaces the whole screen, so nothing behind it is rendered.
 	if m.ActiveModal != ModalNone {
 		return lipgloss.Place(m.Width, m.Height, lipgloss.Center, lipgloss.Center, m.renderModal())
 	}
-	return full
+
+	l := m.layout()
+	body := m.renderMain(l)
+	if l.isWide {
+		body = joinColumns(body, m.Theme.DimText.Render("│"), m.renderRightTerminal(l))
+	}
+	return body + "\n" + m.renderFooter()
 }
 
-func (m Model) renderVerticalDivider(height int) string {
-	lines := make([]string, height)
-	for i := range lines {
-		lines[i] = m.Theme.DimText.Render("│")
+// joinColumns places left and right side by side with sep on every row.
+// Both blocks have the same number of lines, each already padded to its
+// column width, so no line needs to be measured again.
+func joinColumns(left, sep, right string) string {
+	l, r := strings.Split(left, "\n"), strings.Split(right, "\n")
+	var b strings.Builder
+	b.Grow(len(left) + len(right) + len(l)*len(sep))
+	for i := range l {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(l[i])
+		b.WriteString(sep)
+		if i < len(r) {
+			b.WriteString(r[i])
+		}
 	}
-	return strings.Join(lines, "\n")
+	return b.String()
 }
 
 // ── Sidebar ──────────────────────────────────────────────────────────
 
 // ── Main Content Pane (Center List) ──────────────────────────────────
 
-func (m Model) breadcrumb() string {
+func (m *Model) breadcrumb() string {
 	switch m.Screen {
 	case "workspaces":
 		return "🧭 t / 📁 워크스페이스"
@@ -115,7 +121,7 @@ func (m Model) breadcrumb() string {
 	}
 }
 
-func (m Model) description() string {
+func (m *Model) description() string {
 	switch m.Screen {
 	case "sessions":
 		return "tmux 세션 (Enter 연결)"
@@ -135,8 +141,7 @@ func (m Model) description() string {
 	return ""
 }
 
-func (m Model) renderMain() string {
-	l := m.layout()
+func (m *Model) renderMain(l uiLayout) string {
 	height := m.Height - 1
 	listW := l.listW
 
@@ -145,13 +150,13 @@ func (m Model) renderMain() string {
 	if m.Focus == FocusList {
 		bcText = "● 활성 목록 · " + m.description()
 	}
-	headerLine := runewidth.FillRight(runewidth.Truncate(bcText, listW, "…"), listW)
+	headerLine := fitWidth(bcText, listW, "…")
 	if m.Focus == FocusList {
 		out = append(out, m.Theme.CursorRow.Render(headerLine))
 	} else {
 		out = append(out, m.Theme.Breadcrumb.Render(headerLine))
 	}
-	out = append(out, m.Theme.DimText.Render(runewidth.FillRight(runewidth.Truncate("Tab: 목록 전환  /: 검색  i: 상세", listW, "…"), listW)))
+	out = append(out, m.Theme.DimText.Render(fitWidth("Tab: 목록 전환  /: 검색  i: 상세", listW, "…")))
 	out = append(out, m.Theme.DimText.Render(strings.Repeat("─", listW)))
 
 	out = append(out, m.renderItemList(listW, l.listHeight)...)
@@ -162,7 +167,7 @@ func (m Model) renderMain() string {
 		if strings.HasPrefix(m.Message, "❌") {
 			style = m.Theme.TFrameDanger
 		}
-		msgLine = style.Render(runewidth.FillRight(runewidth.Truncate(m.Message, listW, "…"), listW))
+		msgLine = style.Render(fitWidth(m.Message, listW, "…"))
 	}
 	out = append(out, msgLine)
 
@@ -172,7 +177,7 @@ func (m Model) renderMain() string {
 	return strings.Join(out[:height], "\n")
 }
 
-func (m Model) renderItemList(width, height int) []string {
+func (m *Model) renderItemList(width, height int) []string {
 	items := m.Items
 	selected := m.SelectedIdx[m.Screen]
 
@@ -181,7 +186,7 @@ func (m Model) renderItemList(width, height int) []string {
 		if m.Screen == "sessions" {
 			empty += " (n: 생성)"
 		}
-		lines := []string{m.Theme.TFrameWarning.Render(runewidth.FillRight(runewidth.Truncate(empty, width, "…"), width))}
+		lines := []string{m.Theme.TFrameWarning.Render(fitWidth(empty, width, "…"))}
 		for len(lines) < height {
 			lines = append(lines, strings.Repeat(" ", width))
 		}
@@ -203,7 +208,7 @@ func (m Model) renderItemList(width, height int) []string {
 		}
 		text, style := m.lineFor(items[i], number)
 		text = sanitizeLine(text)
-		text = runewidth.FillRight(runewidth.Truncate(text, width, "…"), width)
+		text = fitWidth(text, width, "…")
 		if i == selected && m.Focus == FocusList {
 			lines = append(lines, m.Theme.CursorRow.Render(text))
 		} else if i == selected {
@@ -218,7 +223,7 @@ func (m Model) renderItemList(width, height int) []string {
 	return lines[:height]
 }
 
-func (m Model) lineFor(item Item, number *int) (string, lipgloss.Style) {
+func (m *Model) lineFor(item Item, number *int) (string, lipgloss.Style) {
 	switch item.Kind {
 	case "workspaces":
 		if len(item.Fields) < 2 {
@@ -357,6 +362,25 @@ func detailFor(item Item) []string {
 // sanitizeLine replaces control characters (other than newlines) so text from
 // tmux or config files cannot inject terminal escape sequences or move the
 // cursor; tabs become spaces so width calculations stay correct.
+// fitWidth truncates s to exactly width display cells (padding with spaces
+// when shorter), measuring cells the way lipgloss and the terminal do —
+// grapheme-aware, so emoji with variation selectors ("ℹ️") count as 2 and a
+// row can never spill past its column.
+func fitWidth(s string, width int, tail string) string {
+	if width <= 0 {
+		return ""
+	}
+	w := ansi.StringWidth(s)
+	if w > width {
+		s = ansi.Truncate(s, width, tail)
+		w = ansi.StringWidth(s)
+	}
+	if w < width {
+		s += strings.Repeat(" ", width-w)
+	}
+	return s
+}
+
 func sanitizeLine(s string) string {
 	if !strings.ContainsFunc(s, func(r rune) bool { return r != '\n' && (r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0)) }) {
 		return s
@@ -387,8 +411,7 @@ func formatUnixTime(s string) string {
 
 // ── Right Terminal Pane ──────────────────────────────────────────────
 
-func (m Model) renderRightTerminal() string {
-	l := m.layout()
+func (m *Model) renderRightTerminal(l uiLayout) string {
 	termW := l.termW
 	height := m.Height - 1
 
@@ -411,7 +434,7 @@ func (m Model) renderRightTerminal() string {
 	}
 
 	var rows []string
-	rows = append(rows, headerStyle.Render(runewidth.FillRight(runewidth.Truncate(headerText, termW, "…"), termW)))
+	rows = append(rows, headerStyle.Render(fitWidth(headerText, termW, "…")))
 	rows = append(rows, m.Theme.DimText.Render(strings.Repeat("─", termW)))
 
 	termBodyHeight := height - 2
@@ -429,7 +452,7 @@ func (m Model) renderRightTerminal() string {
 		if i < len(termLines) {
 			line = sanitizeLine(termLines[i])
 		}
-		rows = append(rows, runewidth.FillRight(runewidth.Truncate(line, termW, ""), termW))
+		rows = append(rows, fitWidth(line, termW, ""))
 	}
 
 	for len(rows) < height {
@@ -440,18 +463,18 @@ func (m Model) renderRightTerminal() string {
 
 // ── Footer ───────────────────────────────────────────────────────────
 
-func (m Model) renderFooter() string {
+func (m *Model) renderFooter() string {
 	w := m.Width
 	focusHint := "↑↓ 선택  Tab 목록 전환  Enter 연결  Ctrl+→ 포커스  / 검색  : 명령  ? 도움말"
 	if m.Focus == FocusPreview {
 		focusHint = "우측 프리뷰 활성  |  리스트 키는 계속 사용 가능 · Ctrl+←: 목록 강조"
 	}
-	return m.Theme.StatusBar.Render(runewidth.FillRight(runewidth.Truncate(focusHint, w, "…"), w))
+	return m.Theme.StatusBar.Render(fitWidth(focusHint, w, "…"))
 }
 
 // ── Modal rendering ──────────────────────────────────────────────────
 
-func (m Model) renderModal() string {
+func (m *Model) renderModal() string {
 	w := min(64, max(40, m.Width-10))
 	switch m.ActiveModal {
 	case ModalHelp:
@@ -492,7 +515,7 @@ func (m Model) renderModal() string {
 		for i, c := range commandMenuChoices {
 			line := fmt.Sprintf("[%s] %s", c.id, c.label)
 			if i == m.CommandMenuIdx {
-				lines = append(lines, m.Theme.CursorRow.Render(runewidth.FillRight(runewidth.Truncate(line, w-4, "…"), w-4)))
+				lines = append(lines, m.Theme.CursorRow.Render(fitWidth(line, w-4, "…")))
 			} else {
 				lines = append(lines, m.Theme.NormalRow.Render(line))
 			}
@@ -502,7 +525,7 @@ func (m Model) renderModal() string {
 	return ""
 }
 
-func (m Model) boxModal(title, body string, w int) string {
+func (m *Model) boxModal(title, body string, w int) string {
 	border := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.Color("63")).

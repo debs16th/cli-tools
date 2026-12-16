@@ -98,10 +98,12 @@ func fitWidth(s string, width int, tail string) string {
 	if width <= 0 {
 		return ""
 	}
-	if ansi.StringWidth(s) > width {
+	w := ansi.StringWidth(s)
+	if w > width {
 		s = ansi.Truncate(s, width, tail)
+		w = ansi.StringWidth(s)
 	}
-	if w := ansi.StringWidth(s); w < width {
+	if w < width {
 		s += strings.Repeat(" ", width-w)
 	}
 	return s

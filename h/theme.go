@@ -31,17 +31,70 @@ type Theme struct {
 	GitUntracked   lipgloss.Style
 	GitAdded       lipgloss.Style
 	GitDeleted     lipgloss.Style
+
+	// Raw escape sequences of the preview panel, for drawing it without
+	// lipgloss measuring every line (see Model.boxed).
+	previewBg affix
+	borderFg  affix
+	fx        rowAffixes
 }
+
+// rowAffixes are the per-row styles of the file list as raw escape
+// sequences; the list renders a few styled cells per row on every frame.
+type rowAffixes struct {
+	cursor, marked, dir, exec, doc, dim, border     affix
+	gitModified, gitUntracked, gitAdded, gitDeleted affix
+}
+
+// affix is the escape-sequence prefix/suffix a simple lipgloss style wraps
+// around its text.
+type affix struct{ pre, suf string }
+
+func styleAffix(st lipgloss.Style) affix {
+	r := st.Render("\x00")
+	i := strings.IndexByte(r, 0)
+	if i < 0 {
+		return affix{}
+	}
+	return affix{r[:i], r[i+1:]}
+}
+
+func (a affix) wrap(s string) string { return a.pre + s + a.suf }
 
 func GetThemeList() []string {
 	return []string{"tokyo-night", "catppuccin", "nord", "gruvbox", "dracula", "cyberpunk"}
 }
 
-func DefaultTheme() Theme {
+func DefaultTheme() *Theme {
 	return GetTheme("tokyo-night")
 }
 
-func GetTheme(name string) Theme {
+// themeCache holds each palette once: building one renders two dozen
+// lipgloss styles, and the theme picker switches on every arrow key. The
+// model keeps a *Theme, so copying the model per message stays cheap.
+var themeCache = map[string]*Theme{}
+
+// GetTheme returns the (shared, read-only) theme called name.
+func GetTheme(name string) *Theme {
+	key := strings.ToLower(name)
+	if t, ok := themeCache[key]; ok {
+		return t
+	}
+	t := buildTheme(key)
+	t.previewBg = styleAffix(lipgloss.NewStyle().Background(t.PreviewBox.GetBackground()))
+	t.borderFg = styleAffix(lipgloss.NewStyle().Foreground(t.PreviewBox.GetBorderTopForeground()))
+	t.fx = rowAffixes{
+		cursor: styleAffix(t.CursorRow), marked: styleAffix(t.MarkedRow),
+		dir: styleAffix(t.DirText), exec: styleAffix(t.ExecText), doc: styleAffix(t.DocText),
+		dim: styleAffix(t.DimText), border: styleAffix(t.ColumnBorder),
+		gitModified: styleAffix(t.GitModified), gitUntracked: styleAffix(t.GitUntracked),
+		gitAdded: styleAffix(t.GitAdded), gitDeleted: styleAffix(t.GitDeleted),
+	}
+	themeCache[key] = &t
+	return &t
+}
+
+func buildTheme(name string) Theme {
 	var (
 		cBgDark        lipgloss.Color
 		cSurface       lipgloss.Color

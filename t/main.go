@@ -18,12 +18,19 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Captured before the Bubble Tea program takes over the terminal —
-	// mirrors Python's `client = current_client()` call before
-	// curses.wrapper(picker), needed after teardown to decide between
-	// switch-client (already inside tmux) and attach-session (fresh
-	// terminal).
-	client, insideTmux := CurrentClient()
+	// The current client decides, after the UI exits, between switch-client
+	// (already inside tmux) and attach-session (fresh terminal). Looking it
+	// up is a tmux round trip, so it runs alongside the UI instead of
+	// delaying its first frame; it never touches the terminal itself.
+	type clientInfo struct {
+		name   string
+		inside bool
+	}
+	clientCh := make(chan clientInfo, 1)
+	go func() {
+		name, inside := CurrentClient()
+		clientCh <- clientInfo{name, inside}
+	}()
 
 	p := tea.NewProgram(InitialModel(), tea.WithAltScreen(), tea.WithMouseCellMotion())
 	finalModel, err := p.Run()
@@ -36,6 +43,8 @@ func main() {
 	if !ok || m.PendingOp == "" {
 		return
 	}
+	ci := <-clientCh
+	client, insideTmux := ci.name, ci.inside
 
 	// attach-session and switch-client take over the controlling terminal
 	// themselves, so they must inherit the real stdin/stdout/stderr rather

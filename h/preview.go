@@ -28,7 +28,10 @@ var BinaryExtensions = map[string]bool{
 	".mp4": true, ".mkv": true, ".mov": true, ".avi": true, ".webm": true,
 }
 
-const maxPreviewBytes = 256 * 1024
+const (
+	maxPreviewBytes  = 256 * 1024
+	binarySniffBytes = 8000
+)
 
 func isBinaryFile(path string) bool {
 	f, err := os.Open(path)
@@ -87,6 +90,17 @@ func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 
 	ext := strings.ToLower(entry.Ext)
 
+	// Opening a FIFO blocks until a writer appears and a device can stream
+	// forever; never read anything but regular files (or links to them).
+	if entry.Mode&(os.ModeNamedPipe|os.ModeSocket|os.ModeDevice|os.ModeCharDevice|os.ModeIrregular) != 0 {
+		return fmt.Sprintf("🔌 특수 파일 : %s\n🔒 권한 : %s", entry.Display, entry.Mode.String())
+	}
+	if entry.IsSymlink {
+		if st, err := os.Stat(entry.Path); err != nil || !st.Mode().IsRegular() {
+			return fmt.Sprintf("🔗 링크 : %s\n(일반 파일을 가리키지 않아 미리보기를 생략합니다)", entry.Display)
+		}
+	}
+
 	if isImageExt(ext) {
 		var lines []string
 		lines = append(lines, fmt.Sprintf("🖼️  이미지 파일 : %s", entry.Display))
@@ -114,14 +128,17 @@ func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 		if err != nil {
 			return fmt.Sprintf("파일을 읽을 수 없습니다: %v", err)
 		}
-		contentBytes, err = io.ReadAll(io.LimitReader(file, maxPreviewBytes))
+		// Only the visible lines are shown, each cut at maxPreviewLineBytes,
+		// so there is no point reading (or highlighting) more than that.
+		limit := min(int64(maxPreviewBytes), int64(maxLines)*maxPreviewLineBytes+binarySniffBytes)
+		contentBytes, err = io.ReadAll(io.LimitReader(file, limit))
 		file.Close()
 		if err != nil {
 			return fmt.Sprintf("파일을 읽을 수 없습니다: %v", err)
 		}
 		sniff := contentBytes
-		if len(sniff) > 8000 {
-			sniff = sniff[:8000]
+		if len(sniff) > binarySniffBytes {
+			sniff = sniff[:binarySniffBytes]
 		}
 		isBinary = bytes.IndexByte(sniff, 0) != -1
 	}
@@ -163,7 +180,7 @@ func GeneratePreview(entry *FileEntry, maxLines int, maxWidth int) string {
 	}
 	rawContent := strings.Join(rawLines, "\n")
 
-	lexer := lexers.Match(entry.Name)
+	lexer := matchLexer(entry.Name)
 	if lexer == nil {
 		lexer = lexers.Analyse(rawContent)
 	}

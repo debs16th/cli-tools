@@ -4,8 +4,9 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/mattn/go-runewidth"
+	"github.com/charmbracelet/x/ansi"
 )
 
 var ansiStyleRE = regexp.MustCompile("\\x1b\\[[0-9;]*m")
@@ -16,13 +17,16 @@ func TestViewPreservesTerminalDimensions(t *testing.T) {
 			m := InitialModel(".", "")
 			m.Width, m.Height = size[0], size[1]
 			m.RightPanel = panel
+			// Variation-selector emoji are where naive width counting and
+			// the terminal disagree.
+			m.setStatus("⚠️ ℹ️ 상태 메시지", time.Minute)
 			view := m.View()
 			lines := strings.Split(view, "\n")
 			if len(lines) != m.Height {
 				t.Errorf("%dx%d panel %d: got %d lines", m.Width, m.Height, panel, len(lines))
 			}
 			for i, line := range lines {
-				if got := runewidth.StringWidth(ansiStyleRE.ReplaceAllString(line, "")); got != m.Width {
+				if got := ansi.StringWidth(line); got != m.Width {
 					t.Errorf("%dx%d panel %d line %d: width=%d", m.Width, m.Height, panel, i, got)
 				}
 			}

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mattn/go-runewidth"
+	"github.com/charmbracelet/x/ansi"
 )
 
 var ansiRE = regexp.MustCompile("\x1b\\[[0-9;]*m")
@@ -17,10 +17,15 @@ func TestViewWidthConsistency(t *testing.T) {
 	for _, sz := range sizes {
 		m := InitialModel()
 		m.Width, m.Height = sz[0], sz[1]
+		// Emoji with variation selectors are where naive width counting
+		// and the terminal disagree.
+		m.Items = []Item{{Kind: "sessions", Name: "ℹ️ 세션 ⚙️", Fields: []string{"1", "0"}}, {Kind: "sessions", Name: "plain"}}
+		m.PreviewText = "출력 ⚙️ line\twith tab"
+		m.Message = "ℹ️ 메시지"
 		out := m.View()
 		lines := strings.Split(out, "\n")
 		for i, line := range lines {
-			w := runewidth.StringWidth(strip(line))
+			w := ansi.StringWidth(line)
 			if w != m.Width {
 				t.Errorf("size %dx%d line %d width=%d want=%d: %q", sz[0], sz[1], i, w, m.Width, strip(line))
 			}

@@ -51,11 +51,26 @@ func GetThemeList() []string {
 	return []string{"tokyo-night", "catppuccin", "nord", "gruvbox", "dracula", "cyberpunk"}
 }
 
-func DefaultTheme() Theme {
+func DefaultTheme() *Theme {
 	return GetTheme("tokyo-night")
 }
 
-func GetTheme(name string) Theme {
+// themeCache builds each palette once. The model holds a *Theme so the
+// (large) style set is not copied every time Bubble Tea copies the model.
+var themeCache = map[string]*Theme{}
+
+// GetTheme returns the shared, read-only theme called name.
+func GetTheme(name string) *Theme {
+	key := strings.ToLower(name)
+	if t, ok := themeCache[key]; ok {
+		return t
+	}
+	t := buildTheme(key)
+	themeCache[key] = &t
+	return &t
+}
+
+func buildTheme(name string) Theme {
 	var (
 		cBgDark        lipgloss.Color
 		cSurface       lipgloss.Color

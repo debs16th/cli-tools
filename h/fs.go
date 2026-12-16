@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -175,7 +176,14 @@ func parseGitStatusZ(out []byte, prefix string, statusMap map[string]string) {
 // ReadDirEntries lists dir. gitStatus may be nil; git badges are then filled
 // in later (asynchronously) by the caller.
 func ReadDirEntries(dir string, showHidden bool, sortKey string, sortAsc bool, gitStatus map[string]string) ([]FileEntry, error) {
-	entries, err := os.ReadDir(dir)
+	// f.ReadDir instead of os.ReadDir: the latter sorts by name, and the
+	// listing is sorted again below by the user's sort key anyway.
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := f.ReadDir(-1)
+	f.Close()
 	if err != nil {
 		return nil, err
 	}
@@ -225,41 +233,42 @@ func ReadDirEntries(dir string, showHidden bool, sortKey string, sortAsc bool, g
 	return results, nil
 }
 
-// sortEntries keeps directories first and breaks ties by name so the order is
-// deterministic. Descending order swaps the operands rather than negating the
-// result: !less(a, b) is true for equal elements, which breaks sort's
-// strict-weak-ordering contract.
+// sortEntries keeps directories first and breaks ties by name. Names are
+// unique within a directory, so this is a total order and the (much cheaper
+// than stable) pdqsort is still deterministic. Descending order swaps the
+// operands rather than negating the result, so directories stay first.
 func sortEntries(results []FileEntry, sortKey string, sortAsc bool) {
-	less := func(a, b *FileEntry) bool {
+	byKey := func(a, b *FileEntry) int {
 		switch sortKey {
 		case "size":
-			if a.Size != b.Size {
-				return a.Size < b.Size
+			if c := cmp.Compare(a.Size, b.Size); c != 0 {
+				return c
 			}
 		case "time":
-			if !a.ModTime.Equal(b.ModTime) {
-				return a.ModTime.Before(b.ModTime)
+			if c := a.ModTime.Compare(b.ModTime); c != 0 {
+				return c
 			}
 		case "ext":
-			ea, eb := strings.ToLower(a.Ext), strings.ToLower(b.Ext)
-			if ea != eb {
-				return ea < eb
+			if c := strings.Compare(strings.ToLower(a.Ext), strings.ToLower(b.Ext)); c != 0 {
+				return c
 			}
 		}
-		if a.lowerName != b.lowerName {
-			return a.lowerName < b.lowerName
+		if c := strings.Compare(a.lowerName, b.lowerName); c != 0 {
+			return c
 		}
-		return a.Name < b.Name
+		return strings.Compare(a.Name, b.Name)
 	}
-	sort.SliceStable(results, func(i, j int) bool {
-		a, b := &results[i], &results[j]
+	slices.SortFunc(results, func(a, b FileEntry) int {
 		if a.IsDir != b.IsDir {
-			return a.IsDir
+			if a.IsDir {
+				return -1
+			}
+			return 1
 		}
 		if sortAsc {
-			return less(a, b)
+			return byKey(&a, &b)
 		}
-		return less(b, a)
+		return byKey(&b, &a)
 	})
 }
 
